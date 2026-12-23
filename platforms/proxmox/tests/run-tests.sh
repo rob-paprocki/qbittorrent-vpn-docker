@@ -294,7 +294,7 @@ eq() { [[ "$1" == "$2" ]] || {
 }; }
 contains() { grep -qF -- "$2" <<<"$1"; }
 opt() { python3 -I "$HERE/lib/calls.py" "$STATE" create-opts | awk -v k="$1" 'index($0, k "=") == 1 {sub(/^[^=]*=/, ""); print; exit}'; }
-has_opt() { python3 -I "$HERE/lib/calls.py" "$STATE" create-opts | grep -q "^$1="; }
+has_opt() { grep -q "^$1=" < <(python3 -I "$HERE/lib/calls.py" "$STATE" create-opts); }
 ncalls() { python3 -I "$HERE/lib/calls.py" "$STATE" count "$@"; }
 
 OUT=""

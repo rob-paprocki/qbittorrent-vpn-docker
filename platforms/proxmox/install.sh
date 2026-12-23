@@ -412,7 +412,7 @@ ctid_free() {
   compgen -G "/etc/pve/nodes/*/qemu-server/${id}.conf" >/dev/null && return 1
   pvesh get /cluster/nextid --vmid "$id" >/dev/null 2>&1 || return 1
   if command -v lvs >/dev/null 2>&1 &&
-    lvs --noheadings -o lv_name 2>/dev/null | grep -qE "(^|[-_])${id}($|[-_])"; then
+    grep -qE "(^|[-_])${id}($|[-_])" < <(lvs --noheadings -o lv_name 2>/dev/null || true); then
     return 1
   fi
   return 0

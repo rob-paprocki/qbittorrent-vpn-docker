@@ -51,7 +51,7 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 
 ### `ghcr.io/gtsteffaniak/filebrowser`
 
-- **Tag:** `:stable` (FileBrowser Quantum; `v2.0.2-stable` when this was written)
+- **Tag:** `:stable` (FileBrowser Quantum; `v2.1.1-stable` when this was last checked)
 - **Source:** [`gtsteffaniak/filebrowser`](https://github.com/gtsteffaniak/filebrowser) (the actively maintained fork); environment variables: <https://filebrowserquantum.com/en/docs/reference/environment-variables/>
 - **What `compose.yaml` relies on:**
   - `FILEBROWSER_DATABASE_PATH=/config/database.sqlite`: the database (users, shares, settings, the login signing key) lives in the mounted `configs/filebrowser`. Without it the image keeps the database under `/home/filebrowser/data`, which is not mounted, and loses it whenever the container is recreated.
@@ -68,15 +68,15 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 
 `native/install.sh` reads this file as plain `KEY=VALUE` data (it is never `source`d) and checks every download against it before using it. A mismatch stops the install.
 
-| Component | Keys | Pinned (2026-11-08) | Source |
+| Component | Keys | Pinned (2026-12-23) | Source |
 |---|---|---|---|
-| Go toolchain (only to build Gluetun; deleted after the build) | `GO_VERSION`, `GO_SHA256_AMD64`, `GO_SHA256_ARM64` | 1.27.3 | <https://go.dev/dl/> (checksums: <https://go.dev/dl/?mode=json>) |
+| Go toolchain (only to build Gluetun; deleted after the build) | `GO_VERSION`, `GO_SHA256_AMD64`, `GO_SHA256_ARM64` | 1.27.5 | <https://go.dev/dl/> (checksums: <https://go.dev/dl/?mode=json>) |
 | Gluetun, built from source | `GLUETUN_VERSION`, `GLUETUN_COMMIT` | v3.41.3 | <https://github.com/qdm12/gluetun> |
-| qBittorrent-nox, userdocs static build | `QBITTORRENT_RELEASE`, `QBITTORRENT_SHA256_AMD64`, `QBITTORRENT_SHA256_ARM64` | `release-5.3.0_v2.1.2` | <https://github.com/userdocs/qbittorrent-nox-static/releases> |
-| VueTorrent | `VUETORRENT_VERSION`, `VUETORRENT_SHA256` | v2.36.1 | <https://github.com/VueTorrent/VueTorrent/releases> |
-| Jackett, self-contained binaries | `JACKETT_VERSION`, `JACKETT_SHA256_AMD64`, `JACKETT_SHA256_ARM64` | v0.24.3030 | <https://github.com/Jackett/Jackett/releases> |
+| qBittorrent-nox, userdocs static build | `QBITTORRENT_RELEASE`, `QBITTORRENT_SHA256_AMD64`, `QBITTORRENT_SHA256_ARM64` | `release-5.3.1_v2.1.3` | <https://github.com/userdocs/qbittorrent-nox-static/releases> |
+| VueTorrent | `VUETORRENT_VERSION`, `VUETORRENT_SHA256` | v2.40.0 | <https://github.com/VueTorrent/VueTorrent/releases> |
+| Jackett, self-contained binaries | `JACKETT_VERSION`, `JACKETT_SHA256_AMD64`, `JACKETT_SHA256_ARM64` | v0.25.257 | <https://github.com/Jackett/Jackett/releases> |
 | FlareSolverr, run from source | `FLARESOLVERR_VERSION`, `FLARESOLVERR_COMMIT` | v3.5.2 | <https://github.com/FlareSolverr/FlareSolverr> |
-| FileBrowser Quantum | `FILEBROWSER_VERSION`, `FILEBROWSER_SHA256_AMD64`, `FILEBROWSER_SHA256_ARM64` | v2.0.2-stable | <https://github.com/gtsteffaniak/filebrowser/releases> |
+| FileBrowser Quantum | `FILEBROWSER_VERSION`, `FILEBROWSER_SHA256_AMD64`, `FILEBROWSER_SHA256_ARM64` | v2.1.1-stable | <https://github.com/gtsteffaniak/filebrowser/releases> |
 | qBittorrent's Jackett search plugin | `QBIT_SEARCH_PLUGINS_COMMIT`, `QBIT_JACKETT_PLUGIN_SHA256` | commit `b67ae21` | <https://github.com/qbittorrent/search-plugins> |
 
 **How to bump one:**

@@ -559,7 +559,7 @@ sed -i "s/^QBITTORRENT_PASSWORD=.*/QBITTORRENT_PASSWORD='pa\$\$word'/" "$STACK/.
 mark_requests
 run_inst apply-dollar -- --apply
 check "a '\$' in a value is refused with an explanation" test "$RC" != 0 -a -n "$(grep "contains a '\\$'" "$LOG")"
-if requests_since | grep -q -E '^(PUT|POST)'; then
+if grep -q -E '^(PUT|POST)' < <(requests_since); then
   bad "nothing sent to CasaOS after the '\$' refusal"
 else
   ok "nothing sent to CasaOS after the '\$' refusal"

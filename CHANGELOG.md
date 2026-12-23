@@ -10,6 +10,18 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-23
+**Upgrading:** Docker installs have nothing to do; their images update on their own. On Proxmox VE and Incus, run `bash /opt/torrent-stack/native/install.sh self-update` in the container. FileBrowser has security fixes, so don't leave that one for later.
+
+### Security
+
+- Native installs get FileBrowser Quantum `v2.1.1-stable` (was `v2.0.2-stable`). Its [2.1.0](https://github.com/gtsteffaniak/filebrowser/releases/tag/v2.1.0-stable) and [2.1.1](https://github.com/gtsteffaniak/filebrowser/releases/tag/v2.1.1-stable) releases close several holes, including one where unpacking an archive could write outside the target folder.
+
+### Fixed
+
+- Native installs also move to qBittorrent 5.3.1 with libtorrent 2.1.3, VueTorrent 2.40.0 and Jackett 0.25.257, and build Gluetun with Go 1.27.5. Gluetun (v3.41.3) and FlareSolverr (v3.5.2) were already current. The locked Python packages are refreshed too.
+- The Proxmox installer could occasionally offer a container ID whose old LVM volume was still there. It now always skips those.
+
 ## [4.1.0] - 2026-11-25
 **Upgrading:** nothing to do.
 

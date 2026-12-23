@@ -213,7 +213,7 @@ PY
   fi
   chmod 2775 "$F/mnt/downloads"
   fb_up --force-recreate
-  if docker compose -p tnrt-fb -f "$F/compose.yaml" logs 2>&1 | grep -q 'Using existing database'; then
+  if grep -q 'Using existing database' < <(docker compose -p tnrt-fb -f "$F/compose.yaml" logs 2>&1); then
     ok "after up --force-recreate (a TrueNAS update) the database is kept"
   else
     bad "after up --force-recreate (a TrueNAS update) the database is kept"

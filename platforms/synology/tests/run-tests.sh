@@ -406,7 +406,7 @@ PY
     test "$(LC_ALL=C.UTF-8 bash -c 'printf %s "${#1}"' _ "$PW72")" == 36
   cp -p "$STACK_DIR/.env" "$ENV_SAVED"
   refused_saying() { test "$RC" -ne 0 && has "$LOGS/$1.log" "$2"; } # LOG TEXT
-  nothing_restarted_since() { ! calls_since "$1" | grep -qE ' (stop|up|pull)( |$)'; } # N0
+  nothing_restarted_since() { ! grep -qE ' (stop|up|pull)( |$)' < <(calls_since "$1"); } # N0
   env_kept_since() { cmp -s "$ENV_SAVED" "$STACK_DIR/.env" && nothing_restarted_since "$1"; } # N0
   # The wizard's check, with the password from TS_QBITTORRENT_PASSWORD_FILE
   # as an answer would give it.

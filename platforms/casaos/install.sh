@@ -2188,7 +2188,7 @@ wait_for_stack() {
       # Everything runs, but still the old definition (or image): that is
       # CasaOS not switching, not the VPN. (With a TS_WAIT of 300 s or less
       # the stuck time above is the whole wait, so this decides.)
-      if ((ok == 1 && old == 1)); then WAIT_RESULT=stuck; else WAIT_RESULT=timeout; fi
+      if ((ok == 1 && old == 1)); then WAIT_RESULT="stuck"; else WAIT_RESULT="timeout"; fi
       return 1
     fi
     sleep "$POLL_SECS"

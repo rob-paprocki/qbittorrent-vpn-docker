@@ -296,7 +296,7 @@ print("qbit_configured=" + ("yes" if d["qbit_configured"] else "no"))
 ensure_packages() {
     local missing=() p
     for p in "${PACKAGES[@]}"; do
-        dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || missing+=("$p")
+        grep -qx installed < <(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || true) || missing+=("$p")
     done
     [[ ${#missing[@]} -eq 0 ]] && return 0
     msg_info "Installing packages: ${missing[*]}"
@@ -458,7 +458,7 @@ configure_resolver() {
             ln -sfn /run/systemd/resolve/resolv.conf /etc/resolv.conf
         fi
     fi
-    if ss -Hlnu 'sport = :53' 2>/dev/null | awk '{print $4}' | grep -Eq '^(0\.0\.0\.0|127\.0\.0\.1|\*|\[::\]):53$'; then
+    if grep -Eq '^(0\.0\.0\.0|127\.0\.0\.1|\*|\[::\]):53$' < <(ss -Hlnu 'sport = :53' 2>/dev/null | awk '{print $4}' || true); then
         msg_warn "something already listens on port 53: Gluetun's DNS server will fail. Check: ss -lnup 'sport = :53'"
     fi
 }
