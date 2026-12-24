@@ -53,7 +53,10 @@ printf '%s\n' "docker $*" >>"$DOCKER_LOG"
 # its config when it stops: a login seeded before the stop is lost.
 case "$*" in
   *" stop qbittorrent")
-    if [ -f "$QBIT_CONF" ]; then printf '[Preferences]\nWebUI\\Username=in-memory\n' >"$QBIT_CONF"; fi ;;
+    if [ -f "$QBIT_CONF" ]; then
+      autorun=$(sed -n '/^\[AutoRun\]/,/^$/p' "$QBIT_CONF")
+      printf '[Preferences]\nWebUI\\Username=in-memory\n\n%s\n' "$autorun" >"$QBIT_CONF"
+    fi ;;
 esac
 EOF
 chmod +x "$WORK/shim/docker"

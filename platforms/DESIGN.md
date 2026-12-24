@@ -26,6 +26,8 @@ Parallel work must stay inside its own paths. Changes needed outside your paths 
 | `native/` | native core | In-container installer for Debian 13 system containers, its `lib/`, pins (`versions.env`, `locks/`) and `tests/`. |
 | `scripts/env-editor/` | native core | Native (systemd) mode and the seeding CLI. Docker mode must keep working unchanged. |
 | `update-qbittorrent.sh` | native core | Only if the native port-forward path needs it; keep Docker behaviour identical. |
+| `scripts/notify.sh` | native core | Sends every Discord message, in every mode. Its header describes the interface. |
+| `scripts/notify-vpn.sh` | native core | Decides which VPN messages to send, in every mode. Its header has the rules. |
 | `scripts/setup.sh` | native core | Only to let the native installer reuse its venv build without launching the app. |
 | `platforms/proxmox/` | Proxmox | Host-side one-liner (`pct`). |
 | `platforms/incus/` | Incus | Host-side one-liner (`incus`). |
@@ -157,7 +159,10 @@ FileBrowser: http://<ip>:<FILEBROWSER_PORT>   user: admin   password: <password>
 - **A persistent kill switch independent of Gluetun**: the nftables table `inet torrent_killswitch`, loaded by `torrent-killswitch.service` before `network-pre.target` and before any app. It matches only packets of uid `PUID` and lets them leave via loopback (except to Gluetun's 8000/9999 and the env-editor's 9191), via `tun0`, or as replies to LAN clients (10/8, 172.16/12, 192.168/16, 100.64/10, link-local, fc00::/7, fe80::/10) on the four web UI ports. Everything else from that user is dropped, so it holds while Gluetun is stopped, crashed or reconnecting. The unit has no stop action; every app unit refuses to start without the table; `torrent-killswitch-check.timer` reloads it within a minute if something removed it.
 - No DNS leaks: every app unit sees a private `/etc/resolv.conf` (only `127.0.0.1`, Gluetun's DNS) and `/etc/nsswitch.conf` (`hosts: files dns`), with the systemd-resolved, nscd and avahi sockets hidden. The kill switch also drops the user's DNS to other loopback resolvers and any DNS that does not go through `tun0`.
 - LAN access to the web UIs on the `.env` ports (`QBIT_WEBUI_PORT`, `JACKETT_PORT`, `FLARESOLVERR_PORT`, `FILEBROWSER_PORT`, all 1024 or higher) and the env-editor (9191) works while the VPN is up **and** while it is down. Natively, `JACKETT_PORT` and `FLARESOLVERR_PORT` are the ports those apps really listen on.
-- Port forwarding: Gluetun runs `/bin/sh /opt/torrent-stack/update-qbittorrent.sh` as `VPN_PORT_FORWARDING_UP_COMMAND` with the same environment as in Docker; the status file is set explicitly to `/tmp/gluetun/forwarded_port`, the path the script reads (kept from Debian's `/tmp` clean-up by `/etc/tmpfiles.d/torrent-stack.conf`).
+- Port forwarding: Gluetun runs `/bin/sh /opt/torrent-stack/update-qbittorrent.sh` as `VPN_PORT_FORWARDING_UP_COMMAND` with the same environment as in Docker, except that `NOTIFY_QUEUE` replaces the Discord webhook; the status file is set explicitly to `/tmp/gluetun/forwarded_port`, the path the script reads (kept from Debian's `/tmp` clean-up by `/etc/tmpfiles.d/torrent-stack.conf`).
+- Discord messages go through a root-only queue (`native/lib/notify_queue.py`) that `torrent-notify.service` empties, started by a socket and a one-minute timer. The apps reach it only through the socket, never see the webhook, and can neither read nor change what is queued.
+- VPN messages (`NOTIFY_EVENTS=vpn`): the same one-minute run looks at Gluetun's health server and public IP file and passes what it sees to `scripts/notify-vpn.sh`, the script Gluetun runs itself in Docker. That script keeps the state and applies the rules.
+- Service messages (`NOTIFY_EVENTS=service`): a drop-in per unit (`torrent-<name>.service.d/notify.conf`, written only while the event is listed, so switching it restarts nothing) sets `OnFailure=torrent-notify@%N.service`. That runs `native/lib/notify_service.py`, which tells a crash from a stop on purpose, limits repeats, hides the secrets it knows or recognises (best effort) and queues the message. `stack-check.sh` and the EXIT trap of `native/install.sh` use the same script. The notifier's own units have no `OnFailure=`. An app's log lines leave only through the VPN, like `download` messages.
 - Root never reads or writes inside the app config folders: rendering and seeding there run as `torrent` (`render.py`'s `as_user()`, the seeding CLI's `--as-user`).
 
 ### Startup gating
@@ -176,28 +181,30 @@ Used by the native installer and every Docker-style installer that can run Pytho
 
 ```bash
 python3 -I scripts/env-editor/seed_configs.py --env /path/to/.env \
-    [--config-root DIR] [--only jackett,qbit] [--as-user UID:GID] [--jackett-port PORT]
+    [--config-root DIR] [--only jackett,qbit,notify] [--as-user UID:GID] [--jackett-port PORT]
+    [--check-finished-hook]
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--env` | Required. The stack's `.env`, read with Docker Compose's literal `.env` rules (`env_io.parse_env_literal`). |
 | `--config-root` | The config folder. Default: `CONFIG_PATH` from `.env`, relative to the folder holding `.env`. |
-| `--only` | Comma-separated subset of `jackett`, `qbit` (default: both). The Jackett API key is always ensured, so `--only ""` does only that. Any other name (`filebrowser` included) is refused with exit code 2 before anything is written. |
+| `--only` | Comma-separated subset of `jackett`, `qbit`, `notify` (default: all). The Jackett API key is always ensured, so `--only ""` does only that. Any other name (`filebrowser` included) is refused with exit code 2 before anything is written. |
 | `--as-user UID:GID` | Read `.env` (usually root-only) first, then drop to `UID:GID` for good (`setgroups([])`, `setgid`, `setuid`) before touching any config file. |
+| `--check-finished-hook` | Write nothing. Exit 3 if qBittorrent's "torrent finished" program would be set or removed, 0 if not. TrueNAS and CasaOS use it to decide whether to stop qBittorrent when the login needs no seeding. |
 | `--jackett-port` | The port qBittorrent's search plugin uses to reach Jackett at `127.0.0.1`. Default: `JACKETT_PORT` from `.env` (right natively). Docker-style installers pass `9117`. |
 
-What it does: ensures a Jackett API key in `ServerConfig.json`; `qbit` writes the PBKDF2 login into `qBittorrent.conf` (into `[WebUI]` once qBittorrent 5.3 has migrated the file), enables search, installs the Jackett search plugin only if it is missing, from the commit pinned in `native/versions.env` and only if its sha256 matches, and writes `jackett.json`. There is no FileBrowser seeder: `compose.yaml` (natively, `native/install.sh apply`) hands FileBrowser its password. It never seeds an empty or `.env.example` placeholder login: `qbit` is then skipped with a warning and the exit code stays 0. It does not check the password rules in [The qBittorrent password](#the-qbittorrent-password); its callers do that first. What can fail (the plugin pins) is checked before the first write. Any failure prints `seed_configs: ERROR: ...` and exits 1. It needs only the Python standard library.
+What it does: ensures a Jackett API key in `ServerConfig.json`; `qbit` writes the PBKDF2 login into `qBittorrent.conf` (into `[WebUI]` once qBittorrent 5.3 has migrated the file), enables search, installs the Jackett search plugin only if it is missing, from the commit pinned in `native/versions.env` and only if its sha256 matches, and writes `jackett.json`. `qbit` and `notify` also handle qBittorrent's "torrent finished" program (`[AutoRun]`): set while `NOTIFY_EVENTS` lists `download`, removed again when it doesn't, and left alone when it holds anything else. `notify` does only that, without touching the login, and never creates `qBittorrent.conf`. There is no FileBrowser seeder: `compose.yaml` (natively, `native/install.sh apply`) hands FileBrowser its password. It never seeds an empty or `.env.example` placeholder login: `qbit` is then skipped with a warning and the exit code stays 0. It does not check the password rules in [The qBittorrent password](#the-qbittorrent-password); its callers do that first. What can fail (the plugin pins) is checked before the first write. Any failure prints `seed_configs: ERROR: ...` and exits 1. It needs only the Python standard library.
 
 How each caller runs it:
 
 | Caller | Python | Flags |
 |---|---|---|
 | `native/install.sh` | the env-editor venv, as root, with `timeout 300` | `--env /opt/torrent-stack/.env --config-root <CONFIG_PATH> --only "" --as-user PUID:PGID`, or `--only qbit` to seed qBittorrent's login (it installs the search plugin itself first, as `torrent`) |
-| TrueNAS | TrueNAS's `python3`, under `setpriv` as PUID:PGID in a private mount namespace | `--env <private copy> --config-root <private view> --only jackett,qbit --jackett-port 9117` |
+| TrueNAS | TrueNAS's `python3`, under `setpriv` as PUID:PGID in a private mount namespace | `--env <private copy> --config-root <private view> --only jackett,qbit --jackett-port 9117`; `--only notify` (with `--check-finished-hook` first) when the login needs no seeding |
 | Unraid | the pinned seeding image | `--env <stack>/.env --config-root <CONFIG_PATH> --only jackett,qbit --as-user PUID:PGID --jackett-port 9117` |
 | Synology | DSM's `python3`, else the pinned seeding image | `--env <stack>/.env --only jackett,qbit --as-user PUID:PGID --jackett-port 9117` |
-| CasaOS / ZimaOS | the host's `python3` 3.8+, else the pinned seeding image | `--env <stack>/.env --only jackett,qbit --as-user PUID:PGID --jackett-port 9117` |
+| CasaOS / ZimaOS | the host's `python3` 3.8+, else the pinned seeding image | `--env <stack>/.env --only jackett,qbit --as-user PUID:PGID --jackett-port 9117`; `--only notify` (with `--check-finished-hook` first) when the login needs no seeding |
 
 ## Docker-style platforms contract (TrueNAS, Unraid, Synology, CasaOS/ZimaOS)
 

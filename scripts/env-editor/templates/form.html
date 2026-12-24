@@ -61,6 +61,16 @@
           <span>on</span>
         </label>
 
+      {% elif f.type == "checklist" %}
+        {% for c in f.choices %}
+        <label class="toggle">
+          <input type="checkbox" name="{{ f.name }}" value="{{ c }}"
+                 {% if loop.first %}id="f-{{ f.name }}"{% endif %}
+                 {% if c in f.value.split(",") %}checked{% endif %}>
+          <span>{{ f.choice_labels[c] }}</span>
+        </label>
+        {% endfor %}
+
       {% elif f.type == "password" %}
         <input type="password" name="{{ f.name }}" id="f-{{ f.name }}"
                value="{{ f.value }}" autocomplete="new-password">

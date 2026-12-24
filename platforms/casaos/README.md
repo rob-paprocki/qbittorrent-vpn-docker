@@ -32,7 +32,7 @@ The installer is one script, [`install.sh`](install.sh). It asks a few questions
    * **VPN provider** and **protocol**, then the **WireGuard private key** and **address** (or the OpenVPN username and password). Typed keys and passwords are hidden.
    * **Server countries**, for example `Netherlands,Switzerland`.
    * **qBittorrent user and password**. Leave the password empty and one is generated and shown at the end. FileBrowser's user `admin` gets the same password, so it must be 5 to 72 bytes long (letters outside A-Z take 2-4 bytes each) and not `admin` (FileBrowser cannot take those; the installer says so).
-   * **Discord webhook** (optional), for "port updated" messages.
+   * **Discord webhook** (optional), for the stack's messages, such as "port updated".
    * **Web UI ports**: change them only if another app already uses one. These are the ports on the box; inside, Jackett and FlareSolverr keep their own ports (9117 and 8191), so changing them is safe.
    * **Automatic updates**: see [Updating](#updating). The default is no.
 4. Confirm. CasaOS first checks the app definition (and that the ports are free). The installer then downloads the images (a few minutes the first time), seeds the logins and registers the app. It waits until every container runs the new settings and Gluetun is connected to the VPN.
@@ -216,6 +216,7 @@ TS_WIREGUARD_PRIVATE_KEY_FILE=/root/wg.key TS_WIREGUARD_ADDRESSES=198.51.100.2/3
 | `TS_QBIT_WEBUI_PORT`, `TS_JACKETT_PORT`, `TS_FLARESOLVERR_PORT`, `TS_FILEBROWSER_PORT` | 8090, 9117, 8191, 8081 | |
 | `TS_WATCHTOWER` | `0` | `1` turns on Watchtower. |
 | `TS_WIREGUARD_PRIVATE_KEY_FILE`, `TS_OPENVPN_PASSWORD_FILE`, `TS_QBITTORRENT_PASSWORD_FILE`, `TS_SCRIPT_NOTIFY_URL_FILE` | | Secrets: the first line of each file (chmod 600 it). |
+| `TS_NOTIFY_EVENTS` | `port` | Which messages go to the Discord webhook ([names](../docker/README.md#discord-messages)). Empty for none. |
 | `TS_SOURCE_DIR` | | Use this local checkout instead of downloading (how the tests run). |
 | `TS_REF`, `TS_REPO_URL` | `main`, this repo | Branch or tag, or a fork. `--update` remembers both. |
 | `TS_CASAOS_API` | found automatically | app-management's address, e.g. `http://127.0.0.1:12345`, if it cannot be found. Must be on this machine. |
@@ -233,13 +234,14 @@ Options: `--apply`, `--update`, `--print-yaml` (needs no root, only read access 
 The installer turns `.env` plus the repository's `compose.yaml` into a CasaOS app definition, `casaos-app.yml`. It keeps the same services, images, settings and Gluetun health gate. Three things differ because of how CasaOS handles apps:
 
 1. **Every value is written out.** CasaOS does not read `.env` files. It substitutes `$VARIABLES` from its own environment, so `${QBIT_WEBUI_PORT}` would arrive empty.
-2. **Every path is absolute.** CasaOS reads the definition in a temporary folder, so `./update-qbittorrent.sh` would point nowhere.
+2. **Every path is absolute.** CasaOS reads the definition in a temporary folder, so `./update-qbittorrent.sh` and the files in `./scripts` would point nowhere.
 3. **`x-casaos` metadata.** The app's id (`io.github.rob-paprocki.torrent-stack`), title, icon (embedded, nothing is fetched from a CDN), category, and the port the icon opens. Each service also carries short descriptions shown in CasaOS's settings dialog.
 
-Two more differences:
+Three more differences:
 
 4. **`restart: true`** on the dependency of qBittorrent, Jackett and FlareSolverr on Gluetun, so a restart of the app restarts them after Gluetun. (`compose.yaml` does not have it yet; it is reported for a change there.)
-5. **A revision label on every container**, a short hash of that service's definition (for Gluetun, also of `update-qbittorrent.sh`). CasaOS applies changes in the background and, when that fails, keeps the old definition without reporting it, so the installer compares these labels with what it sent to know when CasaOS has really switched. It also means a new `update-qbittorrent.sh` recreates Gluetun: Docker keeps the old file mounted until then.
+5. **A revision label on every container**, a short hash of that service's definition (for Gluetun and qBittorrent, also of the scripts they mount). CasaOS applies changes in the background and, when that fails, keeps the old definition without reporting it, so the installer compares these labels with what it sent to know when CasaOS has really switched. It also means a new version of one of those scripts recreates the container that mounts it: Docker keeps the old file mounted until then.
+6. **The Discord webhook is left out of qBittorrent's settings** unless `NOTIFY_EVENTS` lists `download`. Only that message is sent from there.
 
 It then talks to CasaOS's **app-management API** on `127.0.0.1`. app-management accepts local calls without a login; that is how `casaos-cli` works. The address comes from `/var/run/casaos/app-management.url`, or else from the gateway port in `/etc/casaos/gateway.ini`. The calls are:
 

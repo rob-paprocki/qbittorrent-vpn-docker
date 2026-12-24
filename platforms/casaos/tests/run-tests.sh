@@ -258,7 +258,7 @@ s = open(sys.argv[1]).read()
 uri = re.search(r"ICON_DATA_URI=\"data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)\"", s).group(1)
 xml.dom.minidom.parseString(base64.b64decode(uri))' "$INSTALL"
 check "the host python3 probe runs isolated (-I)" grep -q "python3 -I -c 'import sys; sys.exit" "$INSTALL"
-check "seeding runs as PUID:PGID (--as-user), qBittorrent and Jackett only" grep -qF -- '--only "$SEEDERS" --as-user "${E[PUID]}:${E[PGID]}"' "$INSTALL"
+check "seeding runs as PUID:PGID (--as-user), qBittorrent and Jackett only" bash -c "grep -qx 'readonly SEEDERS=\"jackett,qbit\"' '$INSTALL' && grep -qF -- '--only \"\$only\" --as-user \"\${E[PUID]}:\${E[PGID]}\"' '$INSTALL'"
 check "no GNU-only tar options (busybox tar on ZimaOS)" bash -c "! grep -n -E 'tar .*(--no-anchored|--anchored|--no-same-owner)' '$INSTALL'"
 
 section "Refusals before anything changes"
@@ -504,6 +504,74 @@ check "Gluetun recreated (Docker keeps the old file mounted otherwise)" test "$R
 gl=$(id_of gluetun)
 run_inst newscript-again -- --apply
 check "...and not again on the next --apply" test "$RC" == 0 -a "$(id_of gluetun)" == "$gl"
+
+echo "# changed by the test" >>"$STACK/scripts/notify.sh"
+run_inst newhelper -- --apply
+check "a new notify.sh recreates Gluetun too" test "$RC" == 0 -a "$(id_of gluetun)" != "$gl"
+gl=$(id_of gluetun)
+echo "# changed by the test" >>"$STACK/scripts/notify-vpn.sh"
+run_inst newvpnscript -- --apply
+check "...and so does a new notify-vpn.sh" test "$RC" == 0 -a "$(id_of gluetun)" != "$gl"
+
+section "NOTIFY_EVENTS: missing, empty and set"
+events_in() { sed -n "s/^      NOTIFY_EVENTS: '\(.*\)'$/[\1]/p" "$1"; }
+cp "$STACK/.env" "$WORK/env.events"
+check "a fresh install has the .env.example value" grep -qx 'NOTIFY_EVENTS=port' "$STACK/.env"
+sed -i '/^NOTIFY_EVENTS=/d' "$STACK/.env"
+PATH="$SHIM_PATH" TS_APPDATA="$APPDATA" bash "$INSTALL" --print-yaml >"$OUT/events-missing.yml" 2>/dev/null
+check ".env without the key: rendered as port (Gluetun and qBittorrent), as compose.yaml does" test "$(events_in "$OUT/events-missing.yml" | paste -sd ' ')" == "[port] [port]"
+check "...with notify.sh mounted next to the port script" grep -q "source: '$STACK/scripts/notify.sh'" "$OUT/events-missing.yml"
+run_inst events-rerun -- -y
+check "...and re-running the installer does not add it" bash -c "test $RC == 0 && ! grep -q '^NOTIFY_EVENTS=' '$STACK/.env'"
+run_inst events-none TS_NOTIFY_EVENTS= -- -y
+check "TS_NOTIFY_EVENTS= (empty) is stored as empty and rendered as empty" bash -c "test $RC == 0 && grep -qx 'NOTIFY_EVENTS=' '$STACK/.env' && grep -qx \"      NOTIFY_EVENTS: ''\" '$STATE/apps/torrent-stack.yml'"
+run_inst events-keep -- -y
+check "...and kept by the next run" grep -qx 'NOTIFY_EVENTS=' "$STACK/.env"
+run_inst events-two TS_NOTIFY_EVENTS=port,vpn -- -y
+check "TS_NOTIFY_EVENTS=port,vpn is stored" grep -qx 'NOTIFY_EVENTS=port,vpn' "$STACK/.env"
+# webhook_in YAML: the services that get the webhook, with the drift check's
+# opinion of the same .env.
+webhook_in() {
+  awk '/^  [a-z]+:$/ {svc=$1} /SCRIPT_NOTIFY_URL: .*webhooks\/1\/test/ {printf "%s", svc}' "$1"
+  python3 -I "$HERE/lib/compare_compose.py" "$1" "$SRC/compose.yaml" "$STACK/.env" "$STACK" >"$OUT/webhook-drift.txt" 2>&1 ||
+    printf ' drift'
+}
+cp "$STACK/.env" "$WORK/env.webhook"
+sed -i 's|^SCRIPT_NOTIFY_URL=.*|SCRIPT_NOTIFY_URL=https://discord.com/api/webhooks/1/test|' "$STACK/.env"
+for want in "port,vpn=gluetun:" "=gluetun:" "port,predownload=gluetun:" "port,download=gluetun:qbittorrent:" "vpn Download=gluetun:qbittorrent:"; do
+  sed -i "s|^NOTIFY_EVENTS=.*|NOTIFY_EVENTS=${want%%=*}|" "$STACK/.env"
+  PATH="$SHIM_PATH" TS_APPDATA="$APPDATA" bash "$INSTALL" --print-yaml >"$OUT/webhook.yml" 2>/dev/null
+  check "NOTIFY_EVENTS='${want%%=*}': the webhook goes to ${want#*=}" test "$(webhook_in "$OUT/webhook.yml")" == "${want#*=}"
+done
+cp "$WORK/env.webhook" "$STACK/.env"
+QCONF_NOW="$STACK/configs/qbittorrent/qBittorrent/qBittorrent.conf"
+login_line() { grep 'Password_PBKDF2' "$QCONF_NOW" | sha256sum; }
+login_before=$(login_line)
+check "no 'torrent finished' program while download is not listed" lacks "$QCONF_NOW" torrent-finished
+chmod 600 "$STACK/scripts/notify.sh" "$STACK/scripts/torrent-finished.sh"
+run_inst events-perm -- --apply
+check "scripts left unreadable (umask 077) are made readable for PUID" test "$RC $(stat -c %a "$STACK/scripts/notify.sh" "$STACK/scripts/torrent-finished.sh" | paste -sd ' ')" == "0 644 644"
+run_inst events-dl TS_NOTIFY_EVENTS=port,download -- -y
+check "TS_NOTIFY_EVENTS=port,download: qBittorrent runs the stack's script" bash -c "test $RC == 0 && grep -q torrent-finished '$QCONF_NOW'"
+check "...without re-seeding the login" test "$(login_line)" == "$login_before"
+check "...the settings file stays with PUID" test "$(stat -c %u "$QCONF_NOW")" != 0
+check "...both scripts mounted into qBittorrent" bash -c "grep -q \"source: '$STACK/scripts/torrent-finished.sh'\" '$STATE/apps/torrent-stack.yml'"
+qb=$(id_of qbittorrent)
+run_inst events-dl-again -- -y
+check "run again: qBittorrent is left alone" test "$RC $(id_of qbittorrent)" == "0 $qb"
+run_inst events-dl-off TS_NOTIFY_EVENTS=port -- -y
+check "download removed: the program is gone" bash -c "test $RC == 0 && ! grep -q torrent-finished '$QCONF_NOW'"
+mv "$STACK/scripts/notify.sh" "$WORK/notify.sh"
+PATH="$SHIM_PATH" TS_APPDATA="$APPDATA" bash "$INSTALL" --print-yaml >"$OUT/events-old.yml" 2>/dev/null
+check "a stack folder from before notify.sh: rendered without that mount" bash -c "test -s '$OUT/events-old.yml' && ! grep -q notify.sh '$OUT/events-old.yml'"
+mv "$WORK/notify.sh" "$STACK/scripts/notify.sh"
+mv "$STACK/scripts/notify-vpn.sh" "$WORK/notify-vpn.sh"
+PATH="$SHIM_PATH" TS_APPDATA="$APPDATA" bash "$INSTALL" --print-yaml >"$OUT/vpn-old.yml" 2>/dev/null
+check "...and one from before notify-vpn.sh: without that mount and its commands" bash -c "grep -q notify.sh '$OUT/vpn-old.yml' && ! grep -qE 'notify-vpn|VPN_(UP|DOWN)_COMMAND' '$OUT/vpn-old.yml'"
+mv "$WORK/notify-vpn.sh" "$STACK/scripts/notify-vpn.sh"
+cp "$WORK/env.events" "$STACK/.env"
+run_inst events-restore -- --apply
+check "back to the first settings" test "$RC" == 0
 
 section "Duplicate keys in .env"
 cp "$STACK/.env" "$WORK/env.nodup"

@@ -127,7 +127,8 @@ The Compose Manager entry is removed the way Compose Manager's own *Delete Stack
 | `TS_APPDATA`, `TS_DOWNLOADS`, `TS_TZ`, `TS_PUID`, `TS_PGID` | Folders and ids. |
 | `TS_VPN_PROVIDER`, `TS_VPN_TYPE`, `TS_WIREGUARD_ADDRESSES`, `TS_OPENVPN_USER`, `TS_SERVER_COUNTRIES`, `TS_QBITTORRENT_USER` | Settings. |
 | `TS_QBIT_WEBUI_PORT`, `TS_JACKETT_PORT`, `TS_FLARESOLVERR_PORT`, `TS_FILEBROWSER_PORT` | Ports on the Unraid server (defaults 8090, 9117, 8191, 8081). They must all differ; see [Limitations](#limitations-and-notes) for the few qBittorrent cannot use. |
-| `TS_WIREGUARD_PRIVATE_KEY_FILE`, `TS_OPENVPN_PASSWORD_FILE`, `TS_QBITTORRENT_PASSWORD_FILE`, `TS_SCRIPT_NOTIFY_URL_FILE` | Secrets, read from the first line of a file (`chmod 600` it). The qBittorrent password is also FileBrowser's. The last one is the Discord webhook for port-forward messages; without it there is none (the `.env.example` placeholder becomes empty). Secrets are never taken from the command line, where they would end up in your shell history. |
+| `TS_WIREGUARD_PRIVATE_KEY_FILE`, `TS_OPENVPN_PASSWORD_FILE`, `TS_QBITTORRENT_PASSWORD_FILE`, `TS_SCRIPT_NOTIFY_URL_FILE` | Secrets, read from the first line of a file (`chmod 600` it). The qBittorrent password is also FileBrowser's. The last one is the Discord webhook for the stack's messages; without it there is none (the `.env.example` placeholder becomes empty). Secrets are never taken from the command line, where they would end up in your shell history. |
+| `TS_NOTIFY_EVENTS` | Which messages go to the Discord webhook ([names](../docker/README.md#discord-messages)). Default `port`; empty for none. |
 | `TS_SOURCE_DIR=/path` | Use a local checkout instead of downloading (how it is tested). |
 | `TS_REF=main`, `TS_REPO_URL` | Branch or tag, or a fork. |
 | `TS_FORCE=1` | Take over an existing Compose Manager stack called `torrent-stack` that points somewhere else. |
@@ -150,7 +151,7 @@ The Compose Manager entry is removed the way Compose Manager's own *Delete Stack
 
 ## What was tested
 
-Tests: [`tests/run-tests.sh`](tests/run-tests.sh) (231 checks, all passing) and [`tests/integration-real-docker.sh`](tests/integration-real-docker.sh) (35 checks, all passing). Both ran in a throwaway Debian 13 Incus container, never on a real Unraid server. Docker 26.1 with Docker Compose **v5.5.0**, the version Compose Manager Plus installs. A generated `.env` also passes `docker compose config -q` with Compose v5.6.1.
+Tests: [`tests/run-tests.sh`](tests/run-tests.sh) (237 checks, all passing) and [`tests/integration-real-docker.sh`](tests/integration-real-docker.sh) (35 checks, all passing). Both ran in a throwaway Debian 13 Incus container, never on a real Unraid server. Docker 26.1 with Docker Compose **v5.5.0**, the version Compose Manager Plus installs. A generated `.env` also passes `docker compose config -q` with Compose v5.6.1.
 
 * **A fake Unraid root**, built in a private mount namespace: `/etc/unraid-version`, `/var/local/emhttp/var.ini`, `/boot/config/plugins/...`, `/mnt/user/...`. It ran the **real Compose Manager Plus code** (commit `5e92275`, release 2026.10.27) with Unraid's real `Wrappers.php` (unraid/webgui `b135287`). The installer's calls to `compose_args.php` and `compose.sh` are the plugin's own code, not imitations.
 * **Shims** stand in for `docker` (records start/stop/pull; `docker compose config` and the seeding container run for real), `modprobe` and `logger`.

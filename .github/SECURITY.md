@@ -24,6 +24,6 @@ Watchtower socket access. When you turn it on, this stack's Watchtower holds the
 
 ## Scope
 
-Reports in scope: the compose file, `.env.example`, the port-forwarding helper (`update-qbittorrent.sh`), the setup instructions in the README and in `platforms/docker/README.md`, and the trust model described there.
+Reports in scope: the compose file, `.env.example`, the port-forwarding helper (`update-qbittorrent.sh`), the Discord scripts (`scripts/notify.sh`, `scripts/notify-vpn.sh`, `scripts/torrent-finished.sh`), the setup instructions in the README and in `platforms/docker/README.md`, and the trust model described there.
 
 Out of scope: the containers themselves (file bugs upstream), the VPN provider, Docker, your network.

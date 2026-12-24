@@ -4,7 +4,8 @@
 # Part of qbittorrent-vpn-docker's native installer. MIT License (see LICENSE).
 #
 # 1. Puts the kill switch back if its nftables table disappeared (for
-#    example after `nft flush ruleset`, or Debian's nftables.service).
+#    example after `nft flush ruleset`, or Debian's nftables.service), and
+#    tells Discord if NOTIFY_EVENTS lists service (notify_service.py).
 # 2. Checks that each running app still sees its private resolv.conf
 #    (Gluetun's DNS, 127.0.0.1) and nsswitch.conf ("hosts: files dns"), and
 #    that Gluetun still sees its private resolv.conf. Those are bind mounts
@@ -26,7 +27,14 @@ warn() { printf '<4>%s\n' "$*" >&2; }
 
 if ! nft list table inet "$TABLE" >/dev/null 2>&1; then
     warn "kill switch table was missing, reloading it"
-    nft -f "$ETC/killswitch.nft" || warn "reloading the kill switch FAILED"
+    result=reloaded firewall=open
+    nft -f "$ETC/killswitch.nft" || { result=missing; warn "reloading the kill switch FAILED"; }
+    # Was Gluetun's own firewall holding the apps back meanwhile?
+    if grep -qx -- '-P OUTPUT DROP' < <(iptables -w 5 -S OUTPUT 2>/dev/null); then firewall=blocked; fi
+    # A Discord message, when NOTIFY_EVENTS lists service.
+    if [[ -f "$ETC/notify.json" ]]; then
+        timeout 20 python3 -I "$(dirname "$0")/notify_service.py" killswitch "$result" "$firewall"
+    fi
 fi
 
 # ino PID PATH: device:inode of PATH as the unit with main PID sees it.

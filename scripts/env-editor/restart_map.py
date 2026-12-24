@@ -56,7 +56,13 @@ RESTART_MAP: dict[str, list[str]] = {
         "qbittorrent", "filebrowser", "gluetun",
         "_reseed_qbit",
     ],
-    "SCRIPT_NOTIFY_URL": ["gluetun"],
+    # Gluetun's environment (and qBittorrent's), so Gluetun's container is
+    # recreated, and with it the ones on its network: left alone, they would
+    # keep the network of the container that is gone. (Natively only
+    # qBittorrent restarts, and only when its "torrent finished" program
+    # changes; see app.py.)
+    "SCRIPT_NOTIFY_URL": ["gluetun+"],
+    "NOTIFY_EVENTS": ["gluetun+"],
 
     # Optional services switched on and off by profile
     "COMPOSE_PROFILES": ["_profiles"],

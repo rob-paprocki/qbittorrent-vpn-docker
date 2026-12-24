@@ -24,6 +24,8 @@ services:
     volumes:
       - ${CONFIG_PATH}/gluetun:/gluetun
       - ./update-qbittorrent.sh:/gluetun/update-qbittorrent.sh:ro
+      - ./scripts/notify.sh:/gluetun/notify.sh:ro
+      - ./scripts/notify-vpn.sh:/gluetun/notify-vpn.sh:ro
     # DISABLE_IPV6 is NOT a Gluetun env var. The documented block is the
     # Docker-level sysctl below, which also propagates to every service on
     # network_mode: service:gluetun.
@@ -47,10 +49,17 @@ services:
       TZ: ${TZ}
       # --- Script Integration ---
       VPN_PORT_FORWARDING_UP_COMMAND: /gluetun/update-qbittorrent.sh
+      # For the VPN messages, sent only while NOTIFY_EVENTS lists vpn. Gluetun
+      # v3.41 and older do not know these two and ignore them.
+      VPN_UP_COMMAND: /bin/sh /gluetun/notify-vpn.sh up
+      VPN_DOWN_COMMAND: /bin/sh /gluetun/notify-vpn.sh down
       QBIT_WEBUI_PORT: ${QBIT_WEBUI_PORT}
       QBITTORRENT_USER: ${QBITTORRENT_USER}
       QBITTORRENT_PASSWORD: ${QBITTORRENT_PASSWORD}
       SCRIPT_NOTIFY_URL: ${SCRIPT_NOTIFY_URL}
+      # "-port", not ":-port": a .env from before this key existed means
+      # port, as always; a key that is there but empty means no messages.
+      NOTIFY_EVENTS: ${NOTIFY_EVENTS-port}
     healthcheck:
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 1m30s
@@ -90,10 +99,18 @@ services:
       TZ: ${TZ}
       # VueTorrent WebUI theme installed via LinuxServer docker-mod.
       DOCKER_MODS: ghcr.io/vuetorrent/vuetorrent-lsio-mod:latest
+      # For the "download finished" message (scripts/torrent-finished.sh),
+      # sent only while NOTIFY_EVENTS lists download. The webhook stays out
+      # of this container while NOTIFY_EVENTS is empty or not in .env;
+      # Compose cannot look for "download" in it.
+      SCRIPT_NOTIFY_URL: ${NOTIFY_EVENTS:+${SCRIPT_NOTIFY_URL}}
+      NOTIFY_EVENTS: ${NOTIFY_EVENTS-port}
     volumes:
       - ${CONFIG_PATH}/qbittorrent:/config
       - ${DOWNLOADS_PATH}:/downloads
       - ${INCOMPLETE_DOWNLOADS}:/downloads/incomplete
+      - ./scripts/torrent-finished.sh:/opt/torrent-stack/scripts/torrent-finished.sh:ro
+      - ./scripts/notify.sh:/opt/torrent-stack/scripts/notify.sh:ro
     depends_on:
       gluetun:
         condition: service_healthy

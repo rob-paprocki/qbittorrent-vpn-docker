@@ -487,6 +487,34 @@ check "re-run while running: stops qBittorrent before seeding" bash -c "
   [[ -n \$stop && -n \$seed && \$stop -lt \$seed ]]"
 
 # ---------------------------------------------------------------------------
+echo "* NOTIFY_EVENTS: missing, empty and set"
+events() { # what compose gives Gluetun, in brackets
+  docker compose -p torrent-stack -f "$STACK_DIR/compose.yaml" --env-file "$STACK_DIR/.env" config --format json |
+    python3 -c 'import json,sys; print("[%s]" % json.load(sys.stdin)["services"]["gluetun"]["environment"]["NOTIFY_EVENTS"])'
+}
+check "events: a new .env has port" grep -qx 'NOTIFY_EVENTS=port' "$STACK_DIR/.env"
+sed -i '/^NOTIFY_EVENTS=/d' "$STACK_DIR/.env"
+check "events: .env without the key means port (rendered)" test "$(events)" == "[port]"
+run_installer events-missing -- --unattended
+check "events: a re-run does not add the key" bash -c "! grep -q '^NOTIFY_EVENTS=' '$STACK_DIR/.env'"
+run_installer events-none TS_NOTIFY_EVENTS= -- --unattended
+check "events: TS_NOTIFY_EVENTS= is stored as empty and stays empty (rendered)" \
+  bash -c "grep -qx 'NOTIFY_EVENTS=' '$STACK_DIR/.env' && [[ '$(events)' == '[]' ]]"
+run_installer events-two TS_NOTIFY_EVENTS=port,vpn -- --unattended
+check "events: TS_NOTIFY_EVENTS=port,vpn is stored" grep -qx 'NOTIFY_EVENTS=port,vpn' "$STACK_DIR/.env"
+check "events: notify.sh is in the stack folder" test -s "$STACK_DIR/scripts/notify.sh"
+qconf="$APPCFG/qbittorrent/qBittorrent/qBittorrent.conf"
+check "events: no 'torrent finished' program while download is not listed" bash -c "! grep -q torrent-finished '$qconf'"
+run_installer events-dl TS_NOTIFY_EVENTS=port,download -- --unattended
+check "events: TS_NOTIFY_EVENTS=port,download sets qBittorrent's program" grep -q torrent-finished "$qconf"
+chmod 600 "$STACK_DIR/scripts/notify.sh" "$STACK_DIR/scripts/torrent-finished.sh"
+run_installer events-perm -- --apply
+check "events: scripts left unreadable (umask 077) are made readable for PUID" \
+  test "$(stat -c %a "$STACK_DIR/scripts/notify.sh" "$STACK_DIR/scripts/torrent-finished.sh" | paste -sd ' ')" == "644 644"
+run_installer events-dl-off TS_NOTIFY_EVENTS=port -- --unattended
+check "events: download removed, the program is gone" bash -c "! grep -q torrent-finished '$qconf'"
+
+# ---------------------------------------------------------------------------
 echo "* interactive wizard (pseudo-terminal)"
 reset_all
 # Answers: appdata, downloads, time zone, provider, protocol, WireGuard key,

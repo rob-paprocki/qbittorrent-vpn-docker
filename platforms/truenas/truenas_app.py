@@ -352,14 +352,15 @@ def cmd_merge(args) -> int:
 
 _INTERP_RE = re.compile(
     r"\$(?:(?P<esc>\$)"
-    r"|\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?:(?P<op>:?[-?])(?P<arg>[^}]*))?\}"
+    r"|\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?:(?P<op>:?[-?+])"
+    r"(?P<arg>(?:\$\{[^{}]*\}|[^}])*))?\}"        # the argument may hold a ${VAR}
     r"|(?P<named>[A-Za-z_][A-Za-z0-9_]*))"
 )
 
 
 def interpolate(text: str, env: dict[str, str], unknown: set[str]) -> str:
     """Expand ${VAR}, ${VAR:-default}, ${VAR-default}, ${VAR:?err},
-    ${VAR?err}, $VAR and $$ the way Docker Compose does with an .env file."""
+    ${VAR?err}, ${VAR:+text}, ${VAR+text}, $VAR and $$ the way Docker Compose does with an .env file."""
     out: list[str] = []
     pos = 0
     for m in _INTERP_RE.finditer(text):
@@ -373,10 +374,12 @@ def interpolate(text: str, env: dict[str, str], unknown: set[str]) -> str:
         name = m.group("braced") or m.group("named")
         op, arg = m.group("op"), m.group("arg") or ""
         val = env.get(name)
-        if op == ":-":
-            out.append(val if val else arg)
-        elif op == "-":
-            out.append(val if val is not None else arg)
+        if op in (":-", "-"):
+            given = bool(val) if op == ":-" else val is not None
+            out.append(val if given else interpolate(arg, env, unknown))
+        elif op in (":+", "+"):
+            given = bool(val) if op == ":+" else val is not None
+            out.append(interpolate(arg, env, unknown) if given else "")
         elif op in (":?", "?"):
             if val is None or (op == ":?" and not val):
                 raise HelperError(f"{name}: {arg or 'required'}")
@@ -471,6 +474,14 @@ def render(repo: Path, values: dict[str, str], source_dir: str,
     if unknown:
         raise HelperError("compose.yaml uses settings missing from .env.example: "
                           + ", ".join(sorted(unknown)))
+
+    # The values are written out here, so leave the Discord webhook out of
+    # qBittorrent's container unless it sends something (compose.yaml can
+    # only leave it out while NOTIFY_EVENTS is empty).
+    events = repo_env_io(repo).split_events(values.get("NOTIFY_EVENTS", ""))[0]
+    qbit_env = (compose["services"].get("qbittorrent") or {}).get("environment")
+    if "download" not in events and isinstance(qbit_env, dict) and "SCRIPT_NOTIFY_URL" in qbit_env:
+        qbit_env["SCRIPT_NOTIFY_URL"] = ""
 
     # 2. TrueNAS names the Compose project ix-<app name> itself.
     compose.pop("name", None)
@@ -657,7 +668,8 @@ def _scalar_text(value, example_value: str) -> str | None:
 
 def _template_regex(template: str) -> tuple[re.Pattern, list[str]] | None:
     """Regex matching what a compose.yaml string renders to, with one group
-    per ${VAR}. Returns None for strings without variables."""
+    per ${VAR}. Returns None for strings without variables, and for those
+    with ${VAR:+text}: what they render to is not VAR's value."""
     parts: list[str] = []
     names: list[str] = []
     pos = 0
@@ -668,6 +680,8 @@ def _template_regex(template: str) -> tuple[re.Pattern, list[str]] | None:
         if m.group("esc"):
             parts.append(re.escape("$"))
             continue
+        if (m.group("op") or "").endswith("+"):
+            return None
         found = True
         name = m.group("braced") or m.group("named")
         if name in names:
@@ -747,8 +761,9 @@ def extract(repo: Path, current: dict) -> tuple[dict[str, str], dict[str, str]]:
     _match_into(template, current, example, found, single_pass=False)
     values = {k: v for k, v in found.items() if k in example}
 
-    # Where the repository copy lives: the host side of the mount that
-    # compose.yaml writes as ./update-qbittorrent.sh.
+    # Where the repository copy lives: the host side of the first mount that
+    # compose.yaml writes as a path in the repository
+    # (./update-qbittorrent.sh; the ones in ./scripts come after it).
     for tsvc, tdef in (template.get("services") or {}).items():
         for tvol in tdef.get("volumes", []) or []:
             if not isinstance(tvol, str):
@@ -761,7 +776,7 @@ def extract(repo: Path, current: dict) -> tuple[dict[str, str], dict[str, str]]:
                     csrc, cdst, _ = _split_volume(cvol.replace("$$", "$"))
                     rel = os.path.normpath(tsrc)
                     if cdst == tdst and csrc.endswith("/" + rel):
-                        meta["SOURCE_DIR"] = csrc[: -len(rel) - 1]
+                        meta.setdefault("SOURCE_DIR", csrc[: -len(rel) - 1])
     if any(GATE_PROFILE in (services.get(s) or {}).get("profiles", []) for s in services):
         meta["GATED"] = "1"
     return values, meta

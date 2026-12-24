@@ -298,7 +298,7 @@ PY
   check "fresh: boot task names the project folder's boot.sh" op_has "f=$STACK_DIR/platforms/synology/boot.sh; "
   check "fresh: boot task runs boot.sh only from the root-only case" op_has "'0 '?????w* | '0 '????????w*) ;; '0 '*) exec /bin/bash \"\$f\" ;; esac"
   check "fresh: boot task is valid sh" sh -n -c "$(task_op)"
-  check "fresh: repository files are root-only" root_only "$STACK_DIR" "$STACK_DIR/compose.yaml" "$STACK_DIR/.env" "$STACK_DIR/update-qbittorrent.sh" "$STACK_DIR/platforms/synology/boot.sh"
+  check "fresh: repository files are root-only" root_only "$STACK_DIR" "$STACK_DIR/compose.yaml" "$STACK_DIR/.env" "$STACK_DIR/update-qbittorrent.sh" "$STACK_DIR/scripts/notify.sh" "$STACK_DIR/platforms/synology/boot.sh"
   check "fresh: no 'not root-only' warning" hasnt "$LOGS/fresh.log" "not root-only"
   check "fresh: not started without VPN keys" bash -c "! grep -q ' up ' $FD/calls.log"
   check "fresh: says so" has "$LOGS/fresh.log" "Not started: the VPN keys are not set yet"
@@ -336,6 +336,19 @@ PY
   check "keys: apps are inside gluetun's network namespace" netns_ok
   check "keys: no secret on any docker command line" bash -c "! grep -qF -e '$WG' -e 'sp ace' $FD/calls.log"
   check "keys: no secret in any DSM API request" bash -c "! grep -qF -e '$WG' -e 'sp ace' $FS/calls.jsonl"
+
+  echo "== NOTIFY_EVENTS: missing, empty and set"
+  check "events: a new .env has port" envfile_has "NOTIFY_EVENTS=port"
+  sed -i '/^NOTIFY_EVENTS=/d' "$STACK_DIR/.env"
+  check "events: .env without the key means port (rendered)" test "$(envv NOTIFY_EVENTS)" == port
+  inst events-missing -- --unattended
+  check "events: a re-run does not add the key" bash -c "test $RC -eq 0 && ! grep -q '^NOTIFY_EVENTS=' $STACK_DIR/.env"
+  inst events-none TS_NOTIFY_EVENTS= -- --unattended
+  check "events: TS_NOTIFY_EVENTS= is stored as empty" envfile_has "NOTIFY_EVENTS="
+  check "events: ... and stays empty (rendered)" test -z "$(envv NOTIFY_EVENTS)"
+  inst events-two TS_NOTIFY_EVENTS=port,vpn -- --unattended
+  check "events: TS_NOTIFY_EVENTS=port,vpn is stored" envfile_has "NOTIFY_EVENTS=port,vpn"
+  inst events-back TS_NOTIFY_EVENTS=port -- --unattended
 
   echo "== compose versions DSM ships"
   local cv
@@ -552,6 +565,20 @@ PY
   boot boot-perm --now
   check "boot: group-writable compose.yaml: refuses to run compose as root" has "$LOGS/boot-perm.log" "compose.yaml is not root-only"
   check "boot: group-writable compose.yaml: no docker calls" test "$(ncalls)" -eq "$n0"
+  chmod g-w "$STACK_DIR/compose.yaml"
+  chmod o+w "$STACK_DIR/scripts/notify.sh"
+  boot boot-perm-helper --now
+  check "boot: world-writable scripts/notify.sh: refuses to run compose as root" has "$LOGS/boot-perm-helper.log" "notify.sh is not root-only"
+  chmod o-w "$STACK_DIR/scripts/notify.sh"
+  chmod o+w "$STACK_DIR/scripts/notify-vpn.sh"
+  boot boot-perm-vpn --now
+  check "boot: world-writable scripts/notify-vpn.sh: the same" has "$LOGS/boot-perm-vpn.log" "notify-vpn.sh is not root-only"
+  chmod o-w "$STACK_DIR/scripts/notify-vpn.sh"
+  mv "$STACK_DIR/scripts/notify.sh" /root/notify.saved
+  boot boot-no-helper --now
+  check "boot: a stack folder from before notify.sh is not refused" hasnt "$LOGS/boot-no-helper.log" "not root-only"
+  mv /root/notify.saved "$STACK_DIR/scripts/notify.sh"
+  chmod g+w "$STACK_DIR/compose.yaml"
   inst perm-apply -- --apply
   check "apply: makes a group-writable compose.yaml root-only again" root_only "$STACK_DIR/compose.yaml"
   check "apply: then no warning" hasnt "$LOGS/perm-apply.log" "not root-only"

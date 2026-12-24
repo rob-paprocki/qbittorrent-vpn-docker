@@ -114,6 +114,11 @@ Environment variables (all optional; they also pre-fill the wizard):
                               TS_QBITTORRENT_PASSWORD_FILE=/root/qbit.pw
                               (it is also FileBrowser's admin password:
                               6 characters to 72 bytes, not 'admin')
+                              TS_SCRIPT_NOTIFY_URL_FILE=/root/webhook.txt
+                              TS_NOTIFY_EVENTS=port (which messages go to
+                              that Discord webhook, comma-separated: port,
+                              download, vpn, service; service sends
+                              nothing here; empty for none)
                               (CONFIG_PATH and the download paths come from
                               the datasets; Watchtower is not used.)
   TS_SOURCE_DIR=/path         Use this checkout instead of cloning GitHub.
@@ -798,7 +803,7 @@ Change them?" no; then
   done
   [[ -n "$pw" ]] && layer_add "$WORK/l_answers.nul" QBITTORRENT_PASSWORD "$pw"
 
-  ui_input url "Discord webhook" "Discord webhook URL for port-forward notifications (optional).$([[ ${CUR[__SET_SCRIPT_NOTIFY_URL]} == 1 ]] && echo ' A URL is set; leave empty to keep it, or type none to remove it.' || echo ' Leave empty for none.')" ""
+  ui_input url "Discord webhook" "Discord webhook URL for the stack's messages (optional).$([[ ${CUR[__SET_SCRIPT_NOTIFY_URL]} == 1 ]] && echo ' A URL is set; leave empty to keep it, or type none to remove it.' || echo ' Leave empty for none.')" ""
   if [[ "$url" == none ]]; then
     layer_add "$WORK/l_answers.nul" SCRIPT_NOTIFY_URL ""
   elif [[ -n "$url" ]]; then
@@ -1017,6 +1022,15 @@ prepare_folders() {
   fi
 }
 
+# mounted_scripts: a checksum of the files in the repository copy that
+# Gluetun and qBittorrent mount. An app from an older version lacks some.
+mounted_scripts() {
+  local f
+  for f in update-qbittorrent.sh scripts/notify.sh scripts/notify-vpn.sh scripts/torrent-finished.sh; do
+    if [[ -f "$SOURCE_DIR/$f" ]]; then sha256sum "$SOURCE_DIR/$f"; fi
+  done
+}
+
 SCRIPT_CHANGED=0
 sync_source() {
   local before="" after created=0
@@ -1027,7 +1041,7 @@ sync_source() {
   (umask 022 && mkdir -p -- "$SOURCE_DIR")
   # Re-run from the copy itself (TS_SOURCE_DIR=$SOURCE_DIR): nothing to copy.
   [[ "$(cd "$REPO" && pwd -P)" == "$(cd "$SOURCE_DIR" && pwd -P)" ]] && return 0
-  [[ -f "$SOURCE_DIR/update-qbittorrent.sh" ]] && before=$(sha256sum "$SOURCE_DIR/update-qbittorrent.sh")
+  before=$(mounted_scripts)
   # The marker goes in first: if the copy stops halfway, the next run still
   # recognises the folder as its own.
   rm -f -- "${SOURCE_DIR:?}/$SOURCE_MARKER"
@@ -1043,10 +1057,10 @@ sync_source() {
     --exclude=.git --exclude=/configs --exclude=/downloads --exclude=/.env \
     --include=/.env.example --exclude='/.env.*' \
     --exclude=.venv --exclude=__pycache__ -- "$REPO/" "$SOURCE_DIR/")
-  # update-qbittorrent.sh runs as root inside Gluetun: only root may change
-  # it. stripacl drops any ACL inherited from the parent dataset (such as
-  # the Apps preset's write access for the apps user). Not recursive into
-  # child datasets ("traverse" is off).
+  # update-qbittorrent.sh, scripts/notify.sh and scripts/notify-vpn.sh run as
+  # root inside Gluetun: only root may change them. stripacl drops any ACL
+  # inherited from the parent dataset (such as the Apps preset's write access
+  # for the apps user). Not recursive into child datasets ("traverse" is off).
   tn_job_quiet filesystem.setperm "{\"path\": $(jstr "$SOURCE_DIR"), \"uid\": 0, \"gid\": 0, \"options\": {\"recursive\": true, \"stripacl\": true}}" >/dev/null ||
     die "Could not set the permissions of $SOURCE_DIR."
   # Readable by everyone (the apps' user runs the seeding CLI from this
@@ -1054,7 +1068,7 @@ sync_source() {
   # symbolic links are skipped (chmod would change what they point to).
   find "$SOURCE_DIR" -xdev ! -type l -exec chmod u+rwX,go+rX,go-w -- {} +
   chmod 0755 -- "$SOURCE_DIR/update-qbittorrent.sh"
-  after=$(sha256sum "$SOURCE_DIR/update-qbittorrent.sh")
+  after=$(mounted_scripts)
   [[ "$before" == "$after" ]] || SCRIPT_CHANGED=1
   msg_ok "Repository copied to $SOURCE_DIR"
 }
@@ -1080,6 +1094,63 @@ seed_as_app_user() {
 }
 
 SEED_DIR=""
+
+# open_seed_dir: the seeding user's private folder (in RAM) with the .env for
+# the seeding CLI, see seed_as_app_user. close_seed_dir removes it.
+open_seed_dir() {
+  local d
+  for d in qbittorrent jackett; do
+    [[ -d "$CONF_MOUNT/$d" && ! -L "$CONF_MOUNT/$d" ]] || die "$CONF_MOUNT/$d is missing or not a folder."
+  done
+  SEED_DIR=$(mktemp -d "$(dirname "$WORK")/torrent-stack.seed.XXXXXX")
+  mkdir -p -- "$SEED_DIR/code" "$SEED_DIR/root/qbittorrent" "$SEED_DIR/root/jackett"
+  helper envfile --repo "$REPO" --values "$WORK/values.json" --out "$SEED_DIR/seed.env"
+  chown -R -- "${CUR[PUID]}:${CUR[PGID]}" "$SEED_DIR"
+  chmod 700 -- "$SEED_DIR"
+}
+close_seed_dir() {
+  rm -rf -- "$SEED_DIR"
+  SEED_DIR=""
+}
+
+# hook_cli [ARGS...]: the seeding CLI for qBittorrent's "torrent finished"
+# program alone (NOTIFY_EVENTS=download), inside the open seed folder.
+hook_cli() {
+  seed_as_app_user python3 -I "$SEED_DIR/code/scripts/env-editor/seed_configs.py" --env "$SEED_DIR/seed.env" \
+    --config-root "$SEED_DIR/root" --only notify "$@"
+}
+
+# finished_hook_pending: an existing app whose login needs no seeding, but
+# whose "torrent finished" program must be set or removed. Only looks when it
+# can matter: download is listed, or the program is there.
+finished_hook_pending() {
+  local rc=0 conf="$CONF_MOUNT/qbittorrent/qBittorrent/qBittorrent.conf"
+  local events=${CUR[NOTIFY_EVENTS]-} text
+  if [[ "${events,,}" != *download* ]]; then
+    # qBittorrent owns this file and could have put a pipe or a link there.
+    # A whole read, not "head | grep -q": see SC2337.
+    [[ -f "$conf" && ! -L "$conf" ]] || return 1
+    text=$(timeout 10 head -c 1048576 -- "$conf" 2>/dev/null | tr -d '\0') || return 1
+    [[ "$text" == *torrent-finished.sh* ]] || return 1
+  fi
+  open_seed_dir
+  hook_cli --check-finished-hook || rc=$?
+  close_seed_dir
+  ((rc == 3)) && return 0
+  if ((rc != 0)); then
+    msg_warn "Could not check qBittorrent's \"torrent finished\" setting (see above)."
+  fi
+  return 1
+}
+
+# seed_finished_hook: set or remove that program. The app must be stopped.
+seed_finished_hook() {
+  open_seed_dir
+  hook_cli || die "Writing qBittorrent's settings failed (see above). The app $APP_NAME is stopped; fix the cause and run the same command again (it starts the app again)."
+  close_seed_dir
+  msg_ok "qBittorrent's \"torrent finished\" setting is up to date"
+}
+
 seed_configs() {
   # The config folders belong to the apps, so the containers can change
   # anything in them (a link, for instance). Everything that writes there
@@ -1093,14 +1164,7 @@ seed_configs() {
   else
     fail="Seeding the configs failed (see above). Nothing was created in Apps yet; run the same command again."
   fi
-  for d in qbittorrent jackett; do
-    [[ -d "$CONF_MOUNT/$d" && ! -L "$CONF_MOUNT/$d" ]] || die "$CONF_MOUNT/$d is missing or not a folder."
-  done
-  SEED_DIR=$(mktemp -d "$(dirname "$WORK")/torrent-stack.seed.XXXXXX")
-  mkdir -p -- "$SEED_DIR/code" "$SEED_DIR/root/qbittorrent" "$SEED_DIR/root/jackett"
-  helper envfile --repo "$REPO" --values "$WORK/values.json" --out "$SEED_DIR/seed.env"
-  chown -R -- "${CUR[PUID]}:${CUR[PGID]}" "$SEED_DIR"
-  chmod 700 -- "$SEED_DIR"
+  open_seed_dir
   # As the seeding user sees them (inside SEED_DIR):
   local code="$SEED_DIR/code" q="$SEED_DIR/root/qbittorrent/qBittorrent"
 
@@ -1130,8 +1194,7 @@ seed_configs() {
   #    step also moves the leftover [Preferences] WebUI\ copies there.
   seed_as_app_user python3 -I "$code/platforms/truenas/truenas_app.py" qbit-webui-fix \
     --repo "$code" --conf "$q/qBittorrent.conf" >/dev/null || die "$fail"
-  rm -rf -- "$SEED_DIR"
-  SEED_DIR=""
+  close_seed_dir
   local b svc src
   for b in "${BINDS[@]}"; do
     IFS=$'\t' read -r svc src _ <<<"$b"
@@ -1461,10 +1524,11 @@ Downloads: $DL_MOUNT")" yes || die "Cancelled." 130
   prepare_folders
 
   # Re-deploy only when something changed: a new app, a changed YAML, a
-  # changed update-qbittorrent.sh (Gluetun mounts that file, so it must be
-  # recreated to see the new one), or re-seeded configs.
-  local deploy_needed=0
-  ((APP_EXISTS == 0 || yaml_changed || SCRIPT_CHANGED || seed)) && deploy_needed=1
+  # changed script that Gluetun or qBittorrent mounts (they must be recreated
+  # to see the new one), or re-seeded configs.
+  local deploy_needed=0 hook=0
+  if ((APP_EXISTS && !seed)) && finished_hook_pending; then hook=1; fi
+  ((APP_EXISTS == 0 || yaml_changed || SCRIPT_CHANGED || seed || hook)) && deploy_needed=1
   # Pull before stopping anything, so the app is down for as short as possible.
   if ((deploy_needed && !NO_PULL)); then prepull_images; fi
 
@@ -1475,7 +1539,7 @@ Downloads: $DL_MOUNT")" yes || die "Cancelled." 130
   if ((APP_EXISTS)) && { [[ "$APP_STATE" != STOPPED ]] || [[ -e "$STOP_MARK" ]]; }; then
     was_running=1
   fi
-  if ((seed)); then
+  if ((seed || hook)); then
     if ((APP_EXISTS)) && [[ "$APP_STATE" != STOPPED ]]; then
       # qBittorrent rewrites its config when it stops, so stop it first.
       msg_info "Stopping $APP_NAME to rewrite its configs"
@@ -1485,7 +1549,7 @@ Downloads: $DL_MOUNT")" yes || die "Cancelled." 130
       tn_job app.stop "$(jstr "$APP_NAME")" >/dev/null
       APP_STATE=STOPPED
     fi
-    seed_configs
+    if ((seed)); then seed_configs; else seed_finished_hook; fi
   fi
 
   if ((APP_EXISTS == 0)); then

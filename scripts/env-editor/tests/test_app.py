@@ -24,12 +24,18 @@ What is checked:
     following a symlink put in its place, and only logs what it could not
     create. A password with quotes and backslashes reads back unchanged on
     the next save.
+  * NOTIFY_EVENTS: an .env without the key shows "port" ticked and reports
+    no change; ticking none is saved as an empty value. In Docker mode a
+    change recreates Gluetun together with everything on its network, in
+    native mode nothing restarts.
 """
 from __future__ import annotations
 
 import base64
 import os
+import re
 import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -39,6 +45,7 @@ FIXTURE = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(FIXTURE / "scripts" / "env-editor"))
 import app as editor  # noqa: E402
 import env_io  # noqa: E402
+from werkzeug.datastructures import MultiDict  # noqa: E402
 
 AUTH = {"Authorization": "Basic " + base64.b64encode(b"admin:test-pass").decode()}
 DOCKER_LOG = Path(os.environ["DOCKER_LOG"])
@@ -59,13 +66,15 @@ BAD_PASSWORDS = [
 ]
 
 
-def form(**change: str) -> dict[str, str]:
+def form(**change) -> dict:
     """The form as the browser would post it: .env, else .env.example values."""
     current = editor._parse_env(editor.ENV_PATH)
     data = {}
     for f in env_io.FIELDS:
         value = current.get(f["name"], EXAMPLE.get(f["name"], ""))
-        if f["type"] != "toggle" or value == "on":
+        if f["type"] == "checklist":
+            data[f["name"]] = [v for v in value.split(",") if v]
+        elif f["type"] != "toggle" or value == "on":
             data[f["name"]] = value
     data.update(change)
     return data
@@ -101,7 +110,43 @@ class Base(unittest.TestCase):
     def pending(self, values: dict[str, str]) -> None:
         """Put values in the session, as a Preview would, without the check."""
         with self.client.session_transaction() as s:
-            s["pending"] = editor._collect_form(values)
+            s["pending"] = editor._collect_form(MultiDict(values))
+
+    LOGIN = {"QBITTORRENT_USER": "rob", "QBITTORRENT_PASSWORD": "Good-pass-1"}
+
+    def old_env(self) -> None:
+        """An .env from before NOTIFY_EVENTS existed."""
+        text = editor.ENV_EXAMPLE.read_text().replace("NOTIFY_EVENTS=port\n", "")
+        for key, value in self.LOGIN.items():
+            text = text.replace(f"{key}={EXAMPLE[key]}", f"{key}={value}")
+        self.assertNotIn("NOTIFY_EVENTS=", text)
+        editor.ENV_PATH.write_text(text)
+
+    def ticked(self) -> list[str]:
+        html = self.client.get("/", headers=AUTH).get_data(as_text=True)
+        return [m[0] for m in re.findall(
+            r'name="NOTIFY_EVENTS" value="(\w+)"([^>]*)>', html) if "checked" in m[1]]
+
+    def events_in_env(self) -> str | None:
+        return env_io.parse_env(editor.ENV_PATH).get("NOTIFY_EVENTS")
+
+
+class BothModes(Base):
+    def test_env_without_notify_events_is_not_a_change(self) -> None:
+        self.old_env()
+        self.assertEqual(self.ticked(), ["port"])
+        page = self.client.post("/preview", data=form(NOTIFY_EVENTS=["port"]), headers=AUTH)
+        html = page.get_data(as_text=True)
+        self.assertNotIn("<code>NOTIFY_EVENTS</code>", html)
+        self.assertNotIn("Values that will change", html)
+
+    def test_notify_events_written_by_hand(self) -> None:
+        self.old_env()
+        with editor.ENV_PATH.open("a") as fh:
+            fh.write('NOTIFY_EVENTS=" VPN, port,nonsense"\n')
+        self.assertEqual(self.ticked(), ["port", "vpn"])
+        page = self.client.post("/preview", data=form(NOTIFY_EVENTS=["port", "vpn"]), headers=AUTH)
+        self.assertNotIn("<code>NOTIFY_EVENTS</code>", page.get_data(as_text=True))
 
 
 @unittest.skipIf(editor.NATIVE, "Docker mode only")
@@ -312,6 +357,49 @@ class DockerMode(Base):
         self.assertEqual(victim.read_text(), "secret\n")
         self.assertIn(f"Could not set up {fb}", applied)
 
+    def test_notify_settings_recreate_everything_on_gluetuns_network(self) -> None:
+        netns = ["flaresolverr", "gluetun", "jackett", "qbittorrent"]
+        self.old_env()
+        for change, want in (({"NOTIFY_EVENTS": []}, ""),
+                             ({"NOTIFY_EVENTS": ["vpn", "port", "nonsense"]}, "port,vpn"),
+                             ({"SCRIPT_NOTIFY_URL": "discord://1/abc"}, "port,vpn")):
+            with self.subTest(change=change):
+                DOCKER_LOG.write_text("")
+                self.apply(form(**change))
+                self.assertEqual(self.events_in_env(), want)
+                calls = DOCKER_LOG.read_text().splitlines()
+                self.assertEqual(calls[-1].split(" up -d ", 1)[1].split(), netns)
+        self.apply(form(NOTIFY_EVENTS=[]))
+        self.assertEqual(self.ticked(), [])
+
+    def test_download_messages_set_and_remove_the_qbittorrent_program(self) -> None:
+        self.apply(form(**self.LOGIN))
+        self.assertNotIn("[AutoRun]", QBIT_CONF.read_text())
+        for events, present in ((["port", "download"], True), (["port"], False)):
+            with self.subTest(events=events):
+                DOCKER_LOG.write_text("")
+                _plan, applied = self.apply(form(NOTIFY_EVENTS=events))
+                calls = DOCKER_LOG.read_text().splitlines()
+                self.assertTrue(calls[0].endswith(" stop qbittorrent"), calls)
+                self.assertIn(" up -d ", calls[-1])
+                text = QBIT_CONF.read_text()
+                self.assertEqual("torrent-finished.sh" in text, present, text)
+                self.assertIn(f"enabled={'true' if present else 'false'}", text)
+                # The login is not seeded again for this.
+                self.assertIn("WebUI\\Username=in-memory", text)
+
+    def test_a_program_of_the_users_own_is_left_alone(self) -> None:
+        self.apply(form(**self.LOGIN))
+        for enabled in ("true", "false"):
+            with self.subTest(enabled=enabled):
+                own = f'\n[AutoRun]\nenabled={enabled}\nprogram=/usr/bin/own \\"%N\\"\n'
+                QBIT_CONF.write_text("[Preferences]\n" + own)
+                _plan, applied = self.apply(form(NOTIFY_EVENTS=["download"]))
+                self.assertIn(own.strip(), QBIT_CONF.read_text())
+                self.assertIn("your own program", applied)
+                self.apply(form(NOTIFY_EVENTS=["port"]))
+                self.assertIn(own.strip(), QBIT_CONF.read_text())
+
     def test_password_change_recreates_filebrowser(self) -> None:
         self.apply(form(QBITTORRENT_USER="rob", QBITTORRENT_PASSWORD="Good-pass-1"))
         DOCKER_LOG.write_text("")
@@ -348,6 +436,84 @@ class NativeMode(Base):
                 page = self.client.post("/preview", data=form(**change), headers=AUTH)
                 self.assertIn("Review changes", page.get_data(as_text=True))
                 self.assertEqual(len(self.checked), 1, "render.py was not asked")
+
+    def test_notify_settings_restart_nothing(self) -> None:
+        self.old_env()
+        with mock.patch.object(editor.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+            for change, want in (
+                    ({"NOTIFY_EVENTS": []}, ["--no-restart"]),
+                    ({"NOTIFY_EVENTS": ["port", "service"],
+                      "SCRIPT_NOTIFY_URL": "discord://1/abc"}, ["--no-restart"]),
+                    ({"NOTIFY_EVENTS": ["port"], "FILEBROWSER_PORT": "8099"},
+                     ["filebrowser", "gluetun"])):
+                with self.subTest(change=change):
+                    page = self.client.post("/preview", data=form(**change), headers=AUTH)
+                    html = page.get_data(as_text=True)
+                    self.assertIn("<code>NOTIFY_EVENTS</code>", html)
+                    self.assertEqual("No services need recycling" in html, "--no-restart" in want)
+                    self.client.post("/apply", headers=AUTH)
+                    self.assertEqual(self.events_in_env(), ",".join(change["NOTIFY_EVENTS"]))
+                    self.assertEqual(run.call_args.args[0][2:], ["apply", *want])
+
+    def test_download_messages_restart_qbittorrent(self) -> None:
+        self.old_env()
+        QBIT_CONF.parent.mkdir(parents=True, exist_ok=True)
+        QBIT_CONF.write_text("[Preferences]\n")
+        with self.installer() as run:
+            page = self.client.post("/preview", data=form(NOTIFY_EVENTS=["port", "download"]),
+                                    headers=AUTH)
+            self.assertNotIn("No services need recycling", page.get_data(as_text=True))
+            self.client.post("/apply", headers=AUTH)
+            self.assertEqual(run.call_args.args[0][2:], ["apply", "qbittorrent"])
+        QBIT_CONF.unlink()
+
+    def installer(self):
+        """subprocess.run with a stand-in for native/install.sh only."""
+        real = subprocess.run
+
+        def run(cmd, **kwargs):
+            if "seed_configs.py" in " ".join(cmd):
+                return real(cmd, **kwargs)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        return mock.patch.object(editor.subprocess, "run", side_effect=run)
+
+    def test_a_bad_qbittorrent_conf_blocks_nothing(self) -> None:
+        """The torrent user can put anything there; this app runs as root."""
+        def sparse():
+            QBIT_CONF.touch()
+            os.truncate(QBIT_CONF, 3 << 30)
+        QBIT_CONF.parent.mkdir(parents=True, exist_ok=True)
+        makers = (lambda: QBIT_CONF.write_bytes(b"[AutoRun]\nprogram=\xff\xfe\n"), sparse,
+                  lambda: os.mkfifo(QBIT_CONF), lambda: QBIT_CONF.symlink_to("/dev/zero"))
+        for when in ("before the preview", "after it"):
+            for number, make in enumerate(makers):
+                with self.subTest(when=when, number=number), self.installer() as run:
+                    self.old_env()
+                    QBIT_CONF.unlink(missing_ok=True)
+                    if when == "before the preview":
+                        make()
+                    page = self.client.post(
+                        "/preview", data=form(**self.LOGIN, TZ=f"Etc/GMT+{number}"), headers=AUTH)
+                    self.assertEqual(page.status_code, 200)
+                    if when != "before the preview":
+                        make()
+                    self.assertEqual(self.client.post("/apply", headers=AUTH).status_code, 200)
+                    self.assertIn("install.sh", run.call_args.args[0][1])
+                    self.assertNotIn("--seed=qbit", run.call_args.args[0])
+        QBIT_CONF.unlink()
+
+    def test_the_conf_is_not_read_as_root(self) -> None:
+        self.old_env()
+        with mock.patch.object(editor.subprocess, "run", side_effect=OSError) as run, \
+                mock.patch.object(editor.os, "geteuid", return_value=0), \
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            self.assertFalse(editor._finished_hook_pending({**EXAMPLE, "PUID": "4242"}))
+        cmd = run.call_args.args[0]
+        # The user the file belongs to now, not the one Apply will change to.
+        self.assertEqual(cmd[cmd.index("--as-user") + 1], f"{EXAMPLE['PUID']}:{EXAMPLE['PGID']}")
+        self.assertNotIn(QBIT_CONF, [call.args[0] for call in read.call_args_list])
+        self.assertEqual(list(editor.CREDS_PATH.parent.glob(".env.check.*")), [])
 
     def test_dollar_is_fine_natively(self) -> None:
         # render.py reads .env literally: no Compose interpolation natively.

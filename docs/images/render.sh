@@ -9,7 +9,7 @@
 #
 # The tool versions are pinned in package.json and package-lock.json next to
 # this script: @mermaid-js/mermaid-cli 12.2.0, mermaid 12.3.0, puppeteer
-# 25.13.0. They are installed with `npm ci` into a temporary folder that is
+# 25.18.1. They are installed with `npm ci` into a temporary folder that is
 # deleted afterwards, so nothing is added to the repository.
 #
 # Needs Node.js 22.13 or later, npm and python3. Puppeteer downloads its own

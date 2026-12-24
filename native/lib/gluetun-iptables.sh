@@ -21,6 +21,11 @@
 # firewall is switched off, and rules added while it runs are lost on
 # restore, so do not rely on other iptables rules in this container.
 #
+# "restore" also removes the WireGuard tunnel and its routing rule when Gluetun
+# was killed and could not do that itself. With the rule still there, the next
+# Gluetun cannot connect ("adding ip rule 101: ... file exists"), and root's
+# traffic would go into a tunnel that nobody looks after.
+#
 # This is safe for the apps because the torrent user's traffic is held by
 # the separate nftables kill switch (table inet torrent_killswitch), which
 # this script never touches.
@@ -47,6 +52,21 @@ reset() {
     done
 }
 
+# Gluetun's rule: everything that does not carry its firewall mark uses its
+# own routing table. Mark and table are both 51820 (internal/wireguard/settings.go).
+remove_tunnel() {
+    local family left
+    for family in -4 -6; do
+        for left in 1 2 3; do
+            ip "$family" rule del not fwmark 51820 table 51820 2>/dev/null || break
+            [[ "$left" -gt 1 ]] || echo "gluetun-iptables: removed the routing rule that Gluetun left behind"
+        done
+    done
+    if [[ -e /sys/class/net/tun0 ]]; then
+        ip link delete tun0 2>/dev/null && echo "gluetun-iptables: removed the tunnel that Gluetun left behind"
+    fi
+}
+
 case "$action" in
     save)
         install -d -m 0700 "$dir"
@@ -65,6 +85,7 @@ case "$action" in
         done
         ;;
     restore)
+        remove_tunnel
         for tool in iptables ip6tables; do
             command -v "$tool" >/dev/null 2>&1 || continue
             snap="$dir/$tool-before-gluetun.rules"

@@ -86,12 +86,51 @@ fi
 msg_info() { printf '%s==>%s %s\n' "$C_INFO" "$C_OFF" "$*"; }
 msg_ok()   { printf '%s ok%s %s\n' "$C_OK" "$C_OFF" "$*"; }
 msg_warn() { printf '%swarn%s %s\n' "$C_WARN" "$C_OFF" "$*" >&2; }
-die()      { printf '%serror%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; exit 1; }
+die()      { FAIL_REASON="$*${FAIL_DETAIL:+: $FAIL_DETAIL}"; printf '%serror%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; exit 1; }
 
+FAIL_REASON=""   # why this run failed, for report_result
+FAIL_DETAIL=""   # what another program already said about it on the terminal
 on_err() {
     printf '%serror%s line %s: %s (exit %s)\n' "$C_ERR" "$C_OFF" "$1" "$2" "$3" >&2
+    FAIL_REASON="line $1: $2 (exit $3)"
 }
 trap 'on_err "$LINENO" "$BASH_COMMAND" "$?"' ERR
+
+# The one EXIT trap (set in main): first put right what the interrupted step
+# left behind (ON_EXIT), then report the result.
+ON_EXIT=""       # a function; it gets the exit code
+FINISHED=""      # set at the end of main
+on_exit() {
+    local rc=$? result
+    trap - EXIT ERR
+    set +e
+    result=$rc
+    # Ended by a signal (Ctrl+C, a closed terminal): bash says 0 here, and
+    # ends with the signal's own code whatever we do.
+    if [[ "$rc" -eq 0 && -z "$FINISHED" ]]; then result=143 FAIL_REASON="it was interrupted"; fi
+    [[ -z "$ON_EXIT" ]] || "$ON_EXIT" "$result"
+    report_result "$result"
+    exit "$rc"
+}
+
+# report_result RC: a Discord message about this self-update, update or apply,
+# when NOTIFY_EVENTS lists service. Only when it failed or changed something.
+# It never changes the exit code, and takes 20 seconds at the very most.
+REPORT=""        # the command to report on; empty = none
+REPORT_LINES=()  # what it changed
+RAN=()           # the services that report_started found running
+report_result() {
+    local outcome=success
+    [[ -n "$REPORT" && -f "$ETC/notify.json" ]] || return 0
+    if [[ "$1" -ne 0 ]]; then
+        outcome=failure
+    elif [[ ${#REPORT_LINES[@]} -eq 0 ]]; then
+        return 0
+    fi
+    REPORT_TEXT="$(printf '%s\n' ${REPORT_LINES[@]+"${REPORT_LINES[@]}"})" REPORT_REASON="$FAIL_REASON" \
+        timeout 20 python3 -I "$SCRIPT_DIR/lib/notify_service.py" report "$REPORT" "$outcome" \
+        </dev/null >/dev/null 2>&1 9>&- || true
+}
 
 usage() {
     cat <<EOF
@@ -268,15 +307,27 @@ PY
     chmod 0600 "$TS_ROOT/.env"
 }
 
+# run_render ARGS...: render.py's output goes to RENDER_OUT, its messages to
+# the terminal and, when it fails, also into the report (FAIL_DETAIL).
+RENDER_OUT=""
+run_render() {
+    local err rc=0
+    err="$(mktemp)"
+    RENDER_OUT="$(python3 -I "$RENDER" --root "$TS_ROOT" "$@" 2>"$err")" || rc=1
+    cat "$err" >&2
+    [[ "$rc" -eq 0 ]] || FAIL_DETAIL="$(sed -n 's/^render: //p' "$err" | tail -n 1)"
+    rm -f "$err"
+    return "$rc"
+}
+
 # Fill S[...] from `render.py info` (which also validates .env).
 declare -A S=()
 load_settings() {
-    local json line
-    json="$(python3 -I "$RENDER" --root "$TS_ROOT" info)" || die "fix .env and try again"
+    run_render info || die "fix .env and try again"
     S=()
     while IFS='=' read -r key value; do
         S[$key]="$value"
-    done < <(printf '%s' "$json" | python3 -I -c '
+    done < <(printf '%s' "$RENDER_OUT" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
 for k in ("puid", "pgid", "tz", "config_root", "downloads_root", "incomplete_root"):
@@ -376,7 +427,7 @@ stop_if_ids_change() {
 ensure_dirs() {
     local cfg="${S[config_root]}" app
     install -d -m 0755 "$LIB" "$ETC" "$cfg"
-    install -d -m 0700 "$STATE" "$STATE/components" "$cfg/gluetun" "$TS_ROOT/configs/env-editor" "$RUN_DIR"
+    install -d -m 0700 "$STATE" "$STATE/components" "$STATE/notify" "$cfg/gluetun" "$TS_ROOT/configs/env-editor" "$RUN_DIR"
     # One folder per app, directly in CONFIG_PATH. render.py has checked that
     # only root can change CONFIG_PATH and the folders above it, so these
     # paths cannot have been swapped for symlinks by the app user.
@@ -526,6 +577,7 @@ service_of() {
 STAGE="$LIB/.staging"
 BUILD=""
 cleanup_build() { [[ -n "$BUILD" && -d "$BUILD" ]] && rm -rf "$BUILD"; BUILD=""; }
+cleanup_stage() { cleanup_build; rm -rf "$STAGE"; }
 
 stage_gluetun() {
     local v c go_url out="$STAGE/gluetun"
@@ -705,7 +757,7 @@ Stop it first:  systemctl stop torrent-gluetun   then re-run this command."
 RESTART_AFTER=()
 INSTALLED=()
 converge_components() {
-    local c todo=() svc
+    local c todo=() svc old new
     for c in "${COMPONENTS[@]}"; do
         needs_install "$c" && todo+=("$c")
     done
@@ -720,7 +772,7 @@ converge_components() {
     rm -rf "$STAGE"; mkdir -p "$STAGE"
     # A failed download or build leaves the installed version untouched;
     # only the half-finished staging copy is thrown away.
-    trap 'cleanup_build; rm -rf "$STAGE"' EXIT
+    ON_EXIT=cleanup_stage
     for c in "${todo[@]}"; do
         [[ "$c" == env-editor ]] && continue
         "stage_${c//-/_}"
@@ -738,12 +790,22 @@ converge_components() {
             fi
             swap_in "$c"
         fi
+        old="$(installed_fingerprint "$c")"; old="${old%% *}"
         fingerprint "$c" > "$STATE/components/$c"
-        msg_ok "Installed $c ($(cut -d' ' -f1 "$STATE/components/$c"))"
+        new="$(cut -d' ' -f1 "$STATE/components/$c")"
+        msg_ok "Installed $c ($new)"
         INSTALLED+=("$c")
+        if [[ "$c" == env-editor ]]; then
+            REPORT_LINES+=("- env-editor: its own code or packages")
+        elif [[ "$old" == "$new" ]]; then
+            REPORT_LINES+=("- $c: $new, installed again")
+        else
+            REPORT_LINES+=("- $c: ${old:-none} → $new")
+        fi
         [[ -n "$svc" ]] && RESTART_AFTER+=("$svc")
     done
     rm -rf "$STAGE"
+    ON_EXIT=""
     return 0
 }
 
@@ -822,12 +884,14 @@ EOF
 # ---------------------------------------------------------------------------
 # Rendering and systemd
 # ---------------------------------------------------------------------------
-# render_changed [--dry-run] -> prints the services whose files changed,
-# one per line ("_units" = some unit file changed).
+# render_changed [--dry-run]: write the files that .env decides and fill
+# CHANGED with the services whose files changed ("_units" = some unit file,
+# "-" = a file no service has to restart for).
+CHANGED=()
 render_changed() {
-    python3 -I "$RENDER" --root "$TS_ROOT" write "$@" \
-        | python3 -I -c 'import json, sys; print("\n".join(json.load(sys.stdin)["changed"]))' \
-        || die "rendering configs failed"
+    run_render write "$@" || die "rendering configs failed"
+    mapfile -t CHANGED < <(printf '%s' "$RENDER_OUT" | python3 -I -c 'import json, sys
+for name in json.load(sys.stdin)["changed"]: print(name)')
 }
 
 unit_active() { systemctl is-active --quiet "torrent-$1"; }
@@ -844,6 +908,7 @@ reload_killswitch() {
 
 enable_units() {
     systemctl enable -q torrent-killswitch.service torrent-killswitch-check.timer \
+        torrent-notify.socket torrent-notify.timer \
         torrent-env-editor.service "${STACK[@]/#/torrent-}"
 }
 
@@ -857,7 +922,7 @@ start_units() {
             started+=("$svc")
         else
             msg_warn "torrent-$svc did not start: journalctl -u torrent-$svc"
-            START_FAILED=1
+            START_FAILED+=" $svc"
         fi
     done
     [[ ${#started[@]} -gt 0 ]] && verify_running "${started[@]}"
@@ -866,8 +931,8 @@ start_units() {
 
 # `systemctl start` returns as soon as a program is launched, so a service
 # that crashes right away (a bad path, a port already in use) would look
-# fine. Wait a few seconds and look again. Sets START_FAILED=1 on trouble.
-START_FAILED=""
+# fine. Wait a few seconds and look again. Adds to START_FAILED on trouble.
+START_FAILED=""   # the names of the services that do not run
 verify_running() {
     local svc state sub cond
     sleep 5
@@ -878,7 +943,7 @@ verify_running() {
         sub="$(systemctl show -p SubState --value "torrent-$svc" 2>/dev/null || true)"
         if [[ "$state" != active || "$sub" != running ]]; then
             msg_warn "torrent-$svc is not running ($state/$sub). See: journalctl -u torrent-$svc -n 30"
-            START_FAILED=1
+            START_FAILED+=" $svc"
         fi
     done
     return 0
@@ -888,16 +953,17 @@ verify_running() {
 # .env.example placeholders (ConditionResult=no) are not "restarted": they
 # are listed separately. Failed ones were already warned about.
 report_started() {
-    local verb=$1 svc ran=() gated=()
+    local verb=$1 svc gated=()
     shift
+    RAN=()
     for svc in "$@"; do
         if [[ "$(systemctl show -p ConditionResult --value "torrent-$svc" 2>/dev/null || true)" == no ]]; then
             gated+=("$svc")
         elif unit_active "$svc"; then
-            ran+=("$svc")
+            RAN+=("$svc")
         fi
     done
-    [[ ${#ran[@]} -gt 0 ]] && msg_ok "$verb: ${ran[*]}"
+    [[ ${#RAN[@]} -gt 0 ]] && msg_ok "$verb: ${RAN[*]}"
     [[ ${#gated[@]} -gt 0 ]] && msg_info "Left stopped until the VPN settings are filled in: ${gated[*]}"
     return 0
 }
@@ -917,13 +983,17 @@ stop_units() {
 # overwrite its freshly rendered config while shutting down), write, reload.
 # Adds the services that changed to RESTART_AFTER and the ones it stopped
 # to STOPPED_BY_RENDER (callers start those again).
+# RENDERED says whether any file changed at all.
 STOPPED_BY_RENDER=()
+RENDERED=""
 render_and_reload() {
-    local changed=() svc
-    mapfile -t changed < <(render_changed --dry-run)
-    for svc in "${changed[@]}"; do
+    local svc
+    render_changed --dry-run
+    [[ ${#CHANGED[@]} -eq 0 ]] || RENDERED=1
+    for svc in "${CHANGED[@]}"; do
         case "$svc" in
             _units|killswitch|-|"") continue ;;
+            notify) NOTIFY_RESTART=1; continue ;;
         esac
         RESTART_AFTER+=("$svc")
         # Called from the env-editor: never stop the env-editor itself.
@@ -931,9 +1001,36 @@ render_and_reload() {
         if unit_active "$svc"; then STOPPED_BY_RENDER+=("$svc"); fi
     done
     [[ ${#STOPPED_BY_RENDER[@]} -gt 0 ]] && stop_units "${STOPPED_BY_RENDER[@]}"
-    mapfile -t changed < <(render_changed)
-    if [[ " ${changed[*]} " == *" _units "* ]]; then systemctl daemon-reload; fi
+    render_changed
+    if [[ " ${CHANGED[*]} " == *" _units "* ]]; then systemctl daemon-reload; fi
     return 0
+}
+
+# sync_notify: run the queue for Discord messages (its socket and timer; see
+# native/lib/notify_queue.py) while render.py has written its settings, and
+# stop and empty it when notifications are off. The socket belongs to the
+# torrent group, so it is opened again when that group's id changed.
+NOTIFY_RESTART=""
+sync_notify() {
+    if [[ ! -f "$ETC/notify.json" ]]; then
+        systemctl stop torrent-notify.timer torrent-notify.socket torrent-notify.service
+        rm -rf "${STATE:?}/notify"
+        install -d -m 0700 "$STATE/notify"
+        return 0
+    fi
+    # What was already said about failures, once nobody asks for that any more.
+    [[ -f "$UNIT_DIR/torrent-gluetun.service.d/notify.conf" ]] || rm -f "$STATE"/notify/.service-*
+    # The service too: systemd refuses to open a socket whose service runs.
+    # What it was sending stays in the queue.
+    local units=(torrent-notify.timer torrent-notify.socket torrent-notify.service)
+    if [[ -n "$NOTIFY_RESTART" || -n "$IDS_CHANGED" ]]; then
+        systemctl stop "${units[@]}"
+    fi
+    systemctl start torrent-notify.socket torrent-notify.timer 2>/dev/null && return 0
+    # A message from root can start the service in between.
+    systemctl stop "${units[@]}"
+    systemctl start torrent-notify.socket torrent-notify.timer \
+        || msg_warn "Discord messages will not be sent: systemctl status torrent-notify.socket torrent-notify.timer"
 }
 
 gate_note() {
@@ -1007,6 +1104,7 @@ cmd_install() {
     enable_units
     reload_killswitch
     systemctl start torrent-killswitch-check.timer
+    sync_notify
     # Restart what changed; start everything that is not running.
     local svc
     for svc in "${RESTART_AFTER[@]}"; do
@@ -1023,7 +1121,15 @@ cmd_install() {
 }
 
 cmd_update() {
-    need_root; check_platform; take_lock; read_versions
+    need_root
+    # self-update passes on what it has done so far (see cmd_self_update).
+    REPORT=update
+    if [[ "${TS_REPORT:-}" == self-update ]]; then
+        REPORT=self-update
+        [[ -z "${TS_REPORT_LINES:-}" ]] || mapfile -t REPORT_LINES <<<"$TS_REPORT_LINES"
+    fi
+    unset TS_REPORT TS_REPORT_LINES
+    check_platform; take_lock; read_versions
     ensure_packages
     load_settings
     local was_active=() svc
@@ -1036,6 +1142,7 @@ cmd_update() {
     render_and_reload
     enable_units
     reload_killswitch
+    sync_notify
     # Restart only what changed, and only if it was running before.
     local restart=()
     for svc in "${RESTART_AFTER[@]}"; do
@@ -1052,8 +1159,11 @@ cmd_update() {
         start_units "${restart[@]}"
         report_started Restarted "${restart[@]}"
     fi
+    if [[ ${#REPORT_LINES[@]} -eq 0 && -n "$RENDERED$IDS_CHANGED" ]]; then
+        REPORT_LINES+=("- config files, from \`.env\`")
+    fi
     cmd_status_lines
-    [[ -z "$START_FAILED" ]] || die "some services are not running (see the warnings above)"
+    [[ -z "$START_FAILED" ]] || die "some services are not running:$START_FAILED (see the warnings above)"
 }
 
 cmd_apply() {
@@ -1070,7 +1180,9 @@ cmd_apply() {
     done
     [[ ${#names[@]} -eq 0 ]] && names=("${STACK[@]}")
     [[ "$do_restart" -eq 0 ]] && names=()
-    need_root; check_platform; take_lock; read_versions
+    need_root
+    REPORT=apply
+    check_platform; take_lock; read_versions
     load_settings   # validates .env before anything is stopped
 
     # When called by the env-editor (its unit sets TS_MODE=native), never
@@ -1081,7 +1193,7 @@ cmd_apply() {
     # Apply does not leave the stack down (the old configs are still there).
     APPLY_STOPPED=()
     for a in "${STACK[@]}"; do unit_active "$a" && APPLY_STOPPED+=("$a"); done
-    trap 'apply_failed' EXIT
+    ON_EXIT=apply_failed
 
     stop_if_ids_change
     if [[ -n "$IDS_CHANGED" ]]; then
@@ -1099,7 +1211,8 @@ cmd_apply() {
     fix_ownership
     render_and_reload
     reload_killswitch
-    trap - EXIT
+    sync_notify
+    ON_EXIT=""
     for a in "${STOPPED_BY_RENDER[@]}"; do
         if [[ " ${names[*]} " != *" $a "* ]]; then
             msg_warn "$a's config changed too, so it was restarted as well"
@@ -1112,16 +1225,26 @@ cmd_apply() {
     else
         msg_ok "Configs re-rendered; no service restarted"
     fi
+    # Restarting everything without a change in .env is not news.
+    if [[ -n "$RENDERED$IDS_CHANGED" ]]; then
+        if [[ ${#RAN[@]} -gt 0 ]]; then
+            REPORT_LINES+=("Restarted: ${RAN[*]}")
+        elif [[ ${#names[@]} -gt 0 ]]; then
+            REPORT_LINES+=("No service was restarted.")     # they wait for the VPN settings
+        else
+            REPORT_LINES+=("No service had to restart.")
+        fi
+    fi
     gate_note
-    [[ -z "$START_FAILED" ]] || die "some services are not running (see the warnings above)"
+    [[ -z "$START_FAILED" ]] || die "some services are not running:$START_FAILED (see the warnings above)"
 }
 
-# EXIT trap of cmd_apply: on failure, start the services that were running
-# when apply began and are not running now.
+# apply_failed RC, from the EXIT trap during cmd_apply: on failure, start the
+# services that were running when apply began and are not running now.
 APPLY_STOPPED=()
 apply_failed() {
-    local rc=$? svc again=()
-    [[ $rc -ne 0 ]] || return 0
+    local svc again=()
+    [[ "$1" -ne 0 ]] || return 0
     for svc in "${APPLY_STOPPED[@]}"; do unit_active "$svc" || again+=("$svc"); done
     [[ ${#again[@]} -gt 0 ]] || return 0
     msg_warn "apply failed; starting what it had stopped again: ${again[*]}"
@@ -1156,6 +1279,11 @@ cmd_status_lines() {
         printf '%-13s %-9s %s%s\n' "$svc" "$state" "$version" "$note"
     done
     dns_status_line
+    if [[ -f "$ETC/notify.json" ]]; then
+        # Not a glob: with nothing waiting it would match nothing.
+        note="$(find "$STATE/notify" -name '*.json' 2>/dev/null | wc -l)"
+        printf '%-13s %-9s %s\n' notify "$(systemctl is-active torrent-notify.socket 2>/dev/null || true)" "Discord messages waiting: $note"
+    fi
 }
 
 # One line on the apps' private DNS view (see native/README.md, "DNS"):
@@ -1192,7 +1320,15 @@ cmd_uninstall() {
     done
     need_root; take_lock
     msg_info "Stopping and removing the torrent-stack services"
-    local units=(torrent-killswitch-check.timer torrent-killswitch-check.service
+    # First of all, so that nothing below is reported as a failure. (Not the
+    # drop-in folders themselves: one may hold a file of yours.)
+    rm -f "$UNIT_DIR"/torrent-*.service.d/notify.conf
+    find "$UNIT_DIR" -maxdepth 1 -type d -name 'torrent-*.service.d' -empty -delete
+    systemctl daemon-reload
+    systemctl stop 'torrent-notify@*.service' 2>/dev/null || true
+    rm -f "$UNIT_DIR/torrent-notify@.service"
+    local units=(torrent-notify.timer torrent-notify.socket torrent-notify.service
+                 torrent-killswitch-check.timer torrent-killswitch-check.service
                  torrent-env-editor.service torrent-filebrowser.service
                  torrent-flaresolverr.service torrent-jackett.service
                  torrent-qbittorrent.service torrent-gluetun.service
@@ -1377,6 +1513,22 @@ Undo or save those changes first (git -C $TS_ROOT diff)."
     fi
 }
 
+# For the report: "4.1.1 (3eb6310)", the newest release in the changelog and
+# the commit.
+stack_version() {
+    printf '%s (%s)' "$(sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' "$TS_ROOT/CHANGELOG.md" 2>/dev/null | head -n 1 || true)" \
+        "$(git -C "$TS_ROOT" rev-parse --short HEAD)"
+}
+debian_versions() { dpkg-query -W -f='${binary:Package} ${Version}\n' | LC_ALL=C sort; }
+# debian_changes BEFORE: "3 Debian packages: curl 8.1-1 → 8.1-2, ...", or nothing.
+# Ten at most.
+debian_changes() {
+    LC_ALL=C comm -13 <(printf '%s\n' "$1") <(debian_versions) | awk -v before="$1" '
+        BEGIN { n = split(before, line, "\n"); for (i = 1; i <= n; i++) { split(line[i], f, " "); old[f[1]] = f[2] } }
+        { count++; if (count <= 10) out = out (count > 1 ? ", " : "") $1 " " ($1 in old ? old[$1] " → " $2 : $2 " (new)") }
+        END { if (count) print count " Debian package" (count > 1 ? "s" : "") ": " out (count > 10 ? ", ..." : "") }'
+}
+
 cmd_self_update() {
     local ref="" os_upgrade=1
     while [[ $# -gt 0 ]]; do
@@ -1391,10 +1543,15 @@ cmd_self_update() {
     [[ -z "$ref" || ( "$ref" =~ ^[A-Za-z0-9._/-]+$ && "$ref" != -* ) ]] || die "invalid --ref '$ref'"
     need_root; check_platform
     [[ "${TS_MODE:-}" != native ]] || die "self-update is run from a shell in the container, not from the env-editor"
+    REPORT=self-update
     take_lock
     check_internet
+    local before after
     if [[ -d "$TS_ROOT/.git" ]]; then
+        before="$(stack_version)"
         git_update_checkout "$ref"
+        after="$(stack_version)"
+        [[ "$before" == "$after" ]] || REPORT_LINES+=("- this repository: $before → $after")
     else
         [[ -z "$ref" ]] || die "$TS_ROOT is a copy (no .git), so --ref cannot switch it. Copy the new files in again (the host scripts' TS_SOURCE_DIR does), then run self-update."
         msg_info "$TS_ROOT is a copy, not a git checkout: not downloading a new version (the host scripts' TS_SOURCE_DIR copy updates it)"
@@ -1404,15 +1561,20 @@ cmd_self_update() {
         # --force-confold keeps any config file you changed.
         msg_info "Upgrading the container's Debian packages"
         export DEBIAN_FRONTEND=noninteractive
+        before="$(debian_versions)"
         apt-get update -qq --error-on=any || die "apt-get update failed (is the network up?)"
         apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade >/dev/null \
             || die "apt-get full-upgrade failed"
+        after="$(debian_changes "$before")"
+        [[ -z "$after" ]] || REPORT_LINES+=("- $after")
         msg_ok "Debian packages are up to date"
     fi
     # Run `update` from the NEW installer: this one may be outdated. The lock
     # is released first; `update` takes it again.
+    # It also sends the report, so it gets what was changed so far.
     exec 9>&-
-    exec bash "$TS_ROOT/native/install.sh" update
+    TS_REPORT="$REPORT" TS_REPORT_LINES="$(printf '%s\n' ${REPORT_LINES[@]+"${REPORT_LINES[@]}"})" \
+        exec bash "$TS_ROOT/native/install.sh" update
 }
 
 # reset-login: a new env-editor password, for when the old one is lost.
@@ -1446,6 +1608,7 @@ cmd_reset_login() {
 main() {
     local cmd="${1:-help}"
     [[ $# -gt 0 ]] && shift
+    trap on_exit EXIT
     case "$cmd" in
         install)   [[ $# -eq 0 ]] || die "install takes no arguments"; cmd_install ;;
         update)    [[ $# -eq 0 ]] || die "update takes no arguments"; cmd_update ;;
@@ -1458,6 +1621,7 @@ main() {
         help|-h|--help) usage ;;
         *) usage >&2; exit 2 ;;
     esac
+    FINISHED=1
 }
 
 # Run unless sourced (the host scripts' tests source this file to reuse

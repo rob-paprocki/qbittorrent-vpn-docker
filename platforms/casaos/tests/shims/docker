@@ -172,8 +172,8 @@ def cmd_run(args):
     env = rest[rest.index("--env") + 1]
     if f"{env}:{env}:ro" not in mounts and f"{stack_dir}:{stack_dir}:ro" not in mounts:
         fail("run: .env must be mounted read-only")
-    if rest[rest.index("--only") + 1] != "jackett,qbit":
-        fail("run: only the jackett and qbit seeders are expected (nothing pip-installed)")
+    if rest[rest.index("--only") + 1] not in ("jackett,qbit", "notify"):
+        fail("run: only the jackett, qbit and notify seeders are expected (nothing pip-installed)")
     if "--as-user" not in rest:
         fail("run: the seeding CLI must switch to PUID:PGID (--as-user)")
     if any("pip" in a for a in args):

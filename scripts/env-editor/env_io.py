@@ -28,6 +28,13 @@ _NON_PF_PROVIDERS = [
     "expressvpn", "ivpn", "cyberghost", "torguard", "vyprvpn",
 ]
 
+# What NOTIFY_EVENTS can list (scripts/notify.sh knows the same names).
+NOTIFY_EVENTS = ("port", "download", "vpn", "service")
+
+# Keys added after the first release whose absence from .env has a meaning
+# of its own: the value the stack uses then (compose.yaml: ${KEY-value}).
+WHEN_MISSING = {"NOTIFY_EVENTS": "port"}
+
 FIELDS = [
     # --- System ---
     {"name": "PUID", "section": "System", "type": "int", "label": "Container UID",
@@ -96,7 +103,16 @@ FIELDS = [
              "with Docker Compose also no `$`.",
      "required": True},
     {"name": "SCRIPT_NOTIFY_URL", "section": "qBittorrent", "type": "url", "label": "Discord webhook URL",
-     "help": "Where port-forward successes/errors ping. Leave blank for no notifications."},
+     "help": "Where the stack posts its messages: the URL Discord gives you, or "
+             "discord://ID/TOKEN. Leave blank for no notifications."},
+    {"name": "NOTIFY_EVENTS", "section": "qBittorrent", "type": "checklist",
+     "label": "Messages to send", "choices": list(NOTIFY_EVENTS),
+     "choice_labels": {"port": "port: the forwarded port was set, or could not be",
+                       "download": "download: a download finished",
+                       "vpn": "vpn: connected, back after an outage, or another public IP",
+                       "service": "service: a service failed, or an update finished "
+                                  "(Proxmox VE and Incus only)"},
+     "help": "Only used with a webhook above. Tick none for no messages."},
 
     # --- Watchtower ---
     {"name": "COMPOSE_PROFILES", "section": "Watchtower", "type": "select",
@@ -207,6 +223,21 @@ def login_problems(values: dict[str, str], example: dict[str, str],
                         f"it, which holds at most {FILEBROWSER_PASSWORD_MAX_BYTES}. Letters "
                         f"outside A-Z take 2 to 4 bytes each.")
     return problems
+
+
+# ---------------------------------------------------------------------------
+# Notification settings
+# ---------------------------------------------------------------------------
+
+def split_events(value: str) -> tuple[list[str], list[str]]:
+    """Split a NOTIFY_EVENTS value into (known, unknown) names.
+
+    Reads it as scripts/notify.sh does: commas or spaces between names,
+    capitals ignored. The known ones come back in NOTIFY_EVENTS order.
+    """
+    names = value.replace(",", " ").lower().split()
+    return ([e for e in NOTIFY_EVENTS if e in names],
+            [n for n in dict.fromkeys(names) if n not in NOTIFY_EVENTS])
 
 
 # ---------------------------------------------------------------------------

@@ -2,9 +2,9 @@ name: installers
 
 # Checks for the installers in native/ and platforms/ that run on a plain
 # GitHub-hosted Ubuntu runner, without TrueNAS, CasaOS, Proxmox, Incus or a
-# VPN. Nothing is installed system-wide: the only download is PyYAML, into
+# VPN. Nothing is installed system-wide: the only downloads are PyYAML, into
 # a venv in $RUNNER_TEMP (a scratch folder the runner deletes after the
-# job), and the scripts only write there, in the checkout and in temporary
+# job), and the two container images the Discord helper runs in, and the scripts only write there, in the checkout and in temporary
 # folders they delete again. No step needs sudo.
 #
 # Not run here: the full test suites (platforms/*/tests/run-tests.sh) and
@@ -151,6 +151,7 @@ jobs:
           docker compose -f "$out/app.yaml" --profile vpn-not-configured config -q
           services=$(docker compose -f "$out/app.yaml" --profile vpn-not-configured config --services | paste -sd ' ' -)
           echo "TrueNAS app YAML is valid. Services: $services"
+          bash tests/check-notify-render.sh "$out/app.yaml" "$ds/source"
 
       - name: "CasaOS: install.sh --print-yaml and check it with docker compose config"
         run: |
@@ -187,6 +188,7 @@ jobs:
           # its AppStore accept (x-casaos fields, no '$', absolute paths).
           "$py" -I platforms/casaos/tests/lib/casaos_schema.py "$RUNNER_TEMP/casaos/casaos-app.yml"
           echo "CasaOS/AppStore schema checks passed."
+          bash tests/check-notify-render.sh "$RUNNER_TEMP/casaos/casaos-app.yml" "$stack"
 
   native-env-parsing:
     name: .env parsing and seeding CLI (native/tests/check-env-parsing.sh)
@@ -205,3 +207,18 @@ jobs:
             echo "::error::check-env-parsing.sh skipped a check"
             exit 1
           fi
+
+  notify-images:
+    name: scripts/notify.sh in the Gluetun and qBittorrent images
+    runs-on: ubuntu-latest
+    # It takes about a minute. A stalled image pull would otherwise run for hours.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: tests/notify-in-images.sh
+        run: |
+          # Each image has its own shell, wget and curl. The messages go to
+          # a stub on this runner, never to Discord. compose.yaml uses the
+          # rolling tags, so this also notices when an image changes.
+          bash tests/notify-in-images.sh

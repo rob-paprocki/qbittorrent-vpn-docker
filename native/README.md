@@ -69,7 +69,7 @@ configure the stack.
 | `/opt/torrent-stack/configs/<app>` | App data, as in Docker (`CONFIG_PATH`; a relative path is relative to `/opt/torrent-stack`). |
 | `/opt/torrent-stack/downloads` | Downloads (`DOWNLOADS_PATH`, `INCOMPLETE_DOWNLOADS`). |
 | `/usr/local/lib/torrent-stack/` | Installed programs: `gluetun/`, `qbittorrent/`, `vuetorrent/`, `jackett/`, `flaresolverr/`, `filebrowser/`. |
-| `/etc/torrent-stack/` | Files rendered from `.env`. Do not edit: change `.env` and run `apply`. `gluetun.env` and `filebrowser-admin.pw` hold passwords and are root-only (0600). |
+| `/etc/torrent-stack/` | Files rendered from `.env`. Do not edit: change `.env` and run `apply`. `gluetun.env`, `filebrowser-admin.pw` and `notify.json` (the Discord webhook) hold secrets and are root-only (0600). |
 | `/etc/torrent-stack/gluetun.local.env` | Optional, yours: extra Gluetun settings, loaded last. Never written by the installer; kept by `uninstall`, deleted by `uninstall --purge`. |
 | `/etc/torrent-stack/killswitch.nft` | The kill switch rules. |
 | `/etc/torrent-stack/app-resolve/`, `nsswitch.conf` | What the apps see as `/etc/resolv.conf` (Gluetun's DNS, 127.0.0.1) and `/etc/nsswitch.conf` (see "DNS" below). |
@@ -77,6 +77,8 @@ configure the stack.
 | `/etc/tmpfiles.d/torrent-stack.conf` | Keeps Debian's 10-day `/tmp` clean-up away from `/tmp/gluetun`. |
 | `/etc/systemd/system/torrent-*.service`, `torrent-killswitch-check.timer` | The units. |
 | `/var/lib/torrent-stack/components/` | What version of each component is installed (one file each). |
+| `/etc/systemd/system/torrent-*.service.d/notify.conf` | Only while `NOTIFY_EVENTS` lists `service`: makes systemd report a failed unit. |
+| `/var/lib/torrent-stack/notify/` | Discord messages waiting to be sent, and what was already said about failures. Root-only. |
 | `/run/torrent-stack/` | Root-only runtime files: the installer's lock, Gluetun's saved iptables rules. |
 | `/gluetun` | Symlink to `configs/gluetun`. Gluetun has this path built in; in Docker it is a volume. |
 | `/root/torrent-stack.creds` | First-run logins. Delete after noting them. |
@@ -93,6 +95,8 @@ configure the stack.
 | `torrent-flaresolverr` | torrent | `FLARESOLVERR_PORT` | VPN settings filled in |
 | `torrent-filebrowser` | torrent | `FILEBROWSER_PORT` | always |
 | `torrent-env-editor` | root | 9191 | always |
+| `torrent-notify` | root (oneshot) | none | there is a Discord message to send |
+| `torrent-notify@<unit>` | root (oneshot) | none | a unit failed, with `service` in `NOTIFY_EVENTS` |
 
 All of them share the container's one network, the native version of
 `network_mode: service:gluetun`. The apps are ordered after Gluetun and pull
@@ -372,6 +376,10 @@ changes. Each one comes from reading Gluetun's source at the pinned tag.
   stops, and Gluetun itself flushes the whole iptables filter table whenever
   its firewall is switched off, so do not rely on other iptables rules in
   this container (use your own nftables table instead).
+- **Leftover tunnel.** A Gluetun that is killed (out of memory, say) can't
+  remove its WireGuard tunnel and routing rule, and the next one then fails to
+  connect with `adding ip rule 101: ... file exists`. `gluetun-iptables.sh`
+  removes both after Gluetun has ended.
 - **Servers on the LAN.** In Docker, the control server (`:8000`) is private
   to the container. Here it would be on your LAN, so it is bound to
   `127.0.0.1:8000`, and the health server to `127.0.0.1:9999`.
@@ -390,13 +398,146 @@ changes. Each one comes from reading Gluetun's source at the pinned tag.
   next reconnect after a long quiet spell would leave qBittorrent's port
   unchanged.
   Gluetun runs the command as root with its own environment, which carries
-  `QBIT_WEBUI_PORT`, `QBITTORRENT_*` and `SCRIPT_NOTIFY_URL` exactly as in
-  compose. Gluetun's wiki says that file will be removed in Gluetun v4.0.
+  `QBIT_WEBUI_PORT` and `QBITTORRENT_*` exactly as in compose. In place of
+  the Discord webhook it gets `NOTIFY_QUEUE` (see
+  [Discord messages](#discord-messages)). Gluetun's wiki says that file will be removed in Gluetun v4.0.
   Before bumping to v4, change the script to take the port as an argument
   (`{{PORT}}`).
 - **Version check off.** `VERSION_INFORMATION=off`: versions are pinned here.
 
 The rest of the Gluetun environment is the one in `compose.yaml`, key for key.
+
+## Discord messages
+
+`SCRIPT_NOTIFY_URL` and `NOTIFY_EVENTS` mean the same as in Docker
+([the settings](../platforms/docker/README.md#discord-messages)). What differs
+is the way out: a message goes into a queue first, and `torrent-notify` sends
+it from there.
+
+- If Discord can't be reached, for example because the VPN is down, the
+  message stays in the queue. A timer tries again every minute, for up to 24
+  hours. A late message shows when it was written.
+- When Discord limits how fast messages may come in, the queue waits for the
+  next minute. After a burst of finished downloads, about five go out a
+  minute, and a warning from the stack can wait a minute behind them.
+- The webhook is in `/etc/torrent-stack/notify.json`, which only root can
+  read. The apps never get it. If `.env` has no webhook, a
+  `SCRIPT_NOTIFY_URL` in `gluetun.local.env` is used. Run
+  `native/install.sh apply` after changing it there.
+- The apps run as the `torrent` user and can't open the queue folder. They
+  hand a message to a socket, `/run/torrent-notify.sock`, and may only send
+  `download` messages. They choose the text, but not the title or the colour,
+  so none of them can pose as a warning from the stack. At most 50 of theirs
+  wait at a time, so a broken app can't fill the disk, and messages from root
+  go out first.
+- A `download` message names what you downloaded, so it waits while Gluetun
+  isn't running instead of going out without the VPN.
+- On a full disk nothing can be queued. A message is then sent directly, once.
+  A `download` message is dropped instead if Gluetun isn't running.
+  About a service that crashes over and over you then get one message an hour.
+- Changing the webhook or the events restarts nothing, except that adding or
+  removing `download` restarts qBittorrent. With no webhook, or with an empty
+  `NOTIFY_EVENTS`, the socket and the timer are stopped and the queue is
+  emptied.
+
+`native/install.sh status` shows how many messages are waiting, and
+`journalctl -u torrent-notify` shows what Discord refused. To send a test
+message:
+
+```bash
+NOTIFY_QUEUE=/opt/torrent-stack/native/lib/notify_queue.py \
+  sh /opt/torrent-stack/scripts/notify.sh port info "Test"
+```
+
+Messages leave as root, through the VPN while Gluetun runs and directly while
+it is stopped (`download` messages wait instead). The name lookup goes to
+Gluetun's DNS server first, then to the container's own.
+
+**Download messages** work as they do in
+[Docker](../platforms/docker/README.md#download-messages): qBittorrent runs
+`scripts/torrent-finished.sh` when a torrent finishes. `apply`, `install` and
+`update` set that in `qBittorrent.conf` while `NOTIFY_EVENTS` lists `download`,
+and remove it when it doesn't. A change restarts qBittorrent. A program of your
+own in that setting is left alone.
+
+**VPN messages** say the same as in
+[Docker](../platforms/docker/README.md#vpn-messages), with the same limit of
+three an hour. The Gluetun release used here can't run a command when the VPN
+goes up or down, so `torrent-notify` looks once a minute: it asks Gluetun's
+health server and reads the public IP that Gluetun writes to
+`/tmp/gluetun/ip`. So:
+
+- The time counts from when Gluetun gave up, as in Docker, and can be off by
+  another minute. An outage therefore lasted up to four minutes longer than the
+  message says.
+- A drop that is over before the next look is missed, unless the public IP
+  changed.
+- The message also names the country of the public IP. That comes from Gluetun's
+  control server, which is asked only when something changed.
+- A message that can't be sent waits in the queue like the others.
+
+### Service messages
+
+With `service` in `NOTIFY_EVENTS`, you hear about trouble with the install
+itself. Only a native install sends these. Switching them on or off restarts
+nothing.
+
+#### A service failed
+
+The message has the service's name, how it ended and its last log lines:
+
+> **Gluetun stopped unexpectedly**
+> It ended with exit code 1. systemd starts `torrent-gluetun` again by itself.
+
+It covers every service in the [table above](#services) except the two
+`torrent-notify` ones.
+
+- systemd starts a crashed service again after five seconds, and never gives
+  up. The third crash within an hour gets one more message, "keeps
+  restarting". After that it's quiet for a day, unless the service runs for an
+  hour or someone restarts it.
+- A second crash within a minute of the first gets no message of its own.
+- Stopping or restarting a service, an update and an uninstall send nothing.
+  Neither does `systemctl kill` without `-s KILL`: systemd counts that as a
+  normal end, and doesn't start the service again.
+- A VPN that doesn't connect isn't a failed service, because Gluetun keeps
+  running and trying. That's what `vpn` is for.
+
+#### The kill switch was gone
+
+You get this when the check that runs every minute had to load the table again,
+or couldn't. It also says whether Gluetun's own firewall was holding the apps
+back in the meantime.
+
+#### An update or Apply finished, or failed
+
+`self-update`, `update` and `apply` report what changed, or the error. If
+nothing changed, there is no message.
+
+> **Update finished**
+> - jackett: v0.25.250 → v0.25.257
+
+- Pressing Apply in the env-editor counts as `apply`.
+- An `apply` that runs into the env-editor's ten-minute limit is cut off
+  without a report.
+
+#### How they get out
+
+While Gluetun runs, only through the VPN. If the VPN is
+down, they wait in the queue. When Gluetun has stopped or crashed, they go out
+directly, so the message about Gluetun itself doesn't wait for the VPN.
+
+#### What the log lines can give away
+
+Known secrets are replaced by `***` before the message is queued: the ones in
+`.env`, in the files made from it and in `gluetun.local.env`, and Jackett's API
+key. So is text that looks like a password, a key or a cookie, such as a
+tracker's `passkey=` in a URL. That part is best effort: an unusual secret in a
+log line could get through. If that worries you, leave `service` out of
+`NOTIFY_EVENTS`. The rest is sent as it is, and can include your VPN's public IP address. The log of
+qBittorrent, Jackett, FlareSolverr and FileBrowser can name what you searched
+for or downloaded. Those lines are left out of a message that goes out without
+the VPN.
 
 ## The other components
 
@@ -533,7 +674,9 @@ nft list table inet torrent_killswitch              # kill switch rules and coun
   `/root/torrent-stack.creds` and restarts the env-editor. Until you set a real
   qBittorrent login, FileBrowser uses the same new password.
 - **"kill switch table was missing, reloading it" in the journal.** Something
-  flushed the firewall. Find out what (often `nftables.service`) and disable it.
+  flushed the firewall. Find out what (often `nftables.service`) and disable
+  it. `nft flush ruleset` also removes Gluetun's own firewall, which comes back
+  only when you restart `torrent-gluetun`.
 - **"lost its private resolv.conf/nsswitch.conf" in the journal**
   (`journalctl -u torrent-killswitch-check`). The container's
   `/etc/resolv.conf` was replaced; the app was restarted. If it keeps
@@ -647,7 +790,7 @@ Tested and passed:
   FileBrowser admin (bcrypt)" line and the new FileBrowser note.
   `scripts/env-editor/tests/run-tests.sh` (Flask's test client, a stub
   `docker`, no root) checks what the env-editor refuses before saving and
-  what its Apply writes: 13 tests in Docker mode and 4 in native mode, all
+  what its Apply writes: 16 tests in Docker mode and 7 in native mode, all
   passing. CI does not run it yet (it needs Flask).
 - Boot order after a reboot: the kill switch loaded before `network-pre.target`
   and before every service; everything came back up, app DNS view ok.
@@ -690,20 +833,38 @@ local git server; details in those READMEs):
   (both modes), that the CLI has no FileBrowser seeder (`--only
   filebrowser` exits 2) and that a password change still restarts
   FileBrowser.
+- Discord messages, in a Proxmox VE container with a stub server in place of
+  Discord: sent as root, by the `torrent` user, from inside Gluetun's unit and
+  by the port script (with a fake qBittorrent). With the server down or
+  answering 429 they waited, and arrived within a minute of it coming back,
+  with their original time. The `torrent` user could not read the queue, the
+  webhook or Gluetun's settings; 25 seconds of flooding the socket left 50
+  messages waiting (208 KB) and did not delay a message from root. The
+  webhook showed up in no process's arguments. An older install got the queue
+  through `self-update`, and `uninstall` removed all of it.
+- Service messages, in the same container, with a WireGuard server of our own
+  as the VPN (the kernel's WireGuard, with the kill switch loaded): each of the six services killed with `systemctl kill -s KILL`
+  gave one message, and a normal stop, start or restart none. Gluetun with a
+  broken key and Jackett with a broken start command gave two each in 45
+  seconds. With the VPN up, messages reached the stub server through the
+  tunnel; with it down they waited; with Gluetun killed they went out
+  directly, without the apps' log lines. Secrets written into the log on
+  purpose arrived as `***`. The kill switch table was deleted with Gluetun
+  running (the apps stayed blocked) and with Gluetun stopped (the `torrent`
+  user could reach the network until the check loaded it again). `self-update`, `update` and
+  `apply` were run with nothing to do, with a change, with an error and
+  interrupted, and kept their exit codes.
 - qBittorrent 5.3 logins through an Incus proxy device whose host port is
   the container port (204), and refused (401) when the Host header names
   another port.
 
 Not tested:
 
-- **A real VPN connection and port forwarding.** No VPN credentials were
-  available, so Gluetun never connected. Not exercised: traffic through
-  `tun0`, Gluetun's DNS server answering on port 53 (a fake DNS server stood
-  in for it), Gluetun itself calling the port-forward command, and the Discord
-  notification.
-- Kernel WireGuard (the sandbox kernel has none). The kill switch rules ignore
-  kernel-generated packets (they carry no user id), so kernel WireGuard's own
-  traffic should pass. This was not observed.
+- **A VPN provider and port forwarding.** No VPN credentials were available,
+  so Gluetun only ever connected to a WireGuard server of our own. Not
+  exercised: the apps' own traffic through `tun0`, Gluetun's DNS server answering on port 53 (a fake DNS server stood
+  in for it) and Gluetun itself calling the port-forward command.
+- A message to Discord itself (only to a stub server).
 - OpenVPN (`VPN_TYPE=openvpn`), including OpenVPN dropping to the `gluetun` user.
 - Proxmox VE (no `pct` here) and its AppArmor profile; the nesting requirement
   above comes from Proxmox staff, not from a test here. The plain-file

@@ -20,9 +20,10 @@
 #
 #   A stack you stopped yourself (Container Manager > Project > Stop) is left
 #   alone, and so is one whose VPN keys are still the .env.example
-#   placeholders. So is one whose compose.yaml, .env or update-qbittorrent.sh
-#   someone other than root could change: this runs as root, and so do the
-#   containers compose would start from them.
+#   placeholders. So is one whose compose.yaml, .env, update-qbittorrent.sh,
+#   scripts/notify.sh or scripts/notify-vpn.sh someone other than root could
+#   change: this runs as root, and so do the containers compose would start
+#   from them.
 #
 #   The task itself runs this script only while root owns it and no one else
 #   can write to it (see boot_command in install.sh), and loads tun on its own
@@ -359,7 +360,9 @@ main() {
     exit "$rc"
   fi
   local f
-  for f in "$COMPOSE_FILE" "$ENV_FILE" "$STACK_DIR/update-qbittorrent.sh"; do
+  for f in "$COMPOSE_FILE" "$ENV_FILE" "$STACK_DIR/update-qbittorrent.sh" "$STACK_DIR"/scripts/notify{,-vpn}.sh; do
+    # A copy from before these two existed has none, and mounts none.
+    [[ "$f" == */scripts/* && ! -e "$f" ]] && continue
     if ! root_only "$f"; then
       log "stack: ${f} is not root-only (owned by root, not writable by others); not running docker compose as root on it. Re-run install.sh --update to fix the files."
       exit 1

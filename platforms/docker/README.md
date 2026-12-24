@@ -121,6 +121,8 @@ The update that made FileBrowser's login `admin` with `QBITTORRENT_PASSWORD`, an
 
   A copy made without git needs `chmod 755 update-qbittorrent.sh scripts/setup.sh`.
 
+Copying the files over by hand instead? Copy the whole repository. `compose.yaml` mounts `notify.sh`, `notify-vpn.sh` and `torrent-finished.sh` from `scripts/`, and if one is missing, Docker makes a folder with its name. The stack still runs then, but remove the folder before you copy the real file in.
+
 ## Uninstalling
 
 Stop the env-editor (Ctrl+C), then remove the containers, including Watchtower's if it ran:
@@ -152,6 +154,90 @@ The `FILEBROWSER_PORT` compose binding is `0.0.0.0:${FILEBROWSER_PORT}` by defau
 * **Restart gluetun with its dependents, never alone.** qBittorrent, Jackett and FlareSolverr share gluetun's network namespace. Restarting only the `gluetun` container (a per-container Restart button in a Docker UI, or `docker restart`) leaves them with no network until they are recreated too. The env-editor already recycles them together; from the CLI, `docker compose up -d --force-recreate gluetun qbittorrent jackett flaresolverr`.
 * **IPv6.** Disabled via a Docker sysctl on the gluetun service (`net.ipv6.conf.all.disable_ipv6=1`), which propagates to every container on `network_mode: service:gluetun`. The host's IPv6 is untouched. On a host booted with `ipv6.disable=1` that sysctl cannot be set; see [Hosts booted with ipv6.disable=1](#hosts-booted-with-ipv6disable1).
 * **`update-qbittorrent.sh` must stay executable.** Gluetun runs it as `/gluetun/update-qbittorrent.sh` with no shell in between, and the read-only mount keeps the file's mode from the host. Without the executable bit Gluetun cannot run it, and qBittorrent's listen port is never updated. git keeps the bit (the file is mode 755 in the repository). A copy made another way, for example through an SMB share or from Windows, can lose it: `chmod 755 update-qbittorrent.sh`, then `docker compose up -d --force-recreate gluetun qbittorrent jackett flaresolverr`. The native install runs it through `/bin/sh`, so there the bit does not matter.
+
+### Discord messages
+
+The stack can post to a Discord channel. In Discord, open the channel's settings, then **Integrations → Webhooks**, and copy the webhook's URL into `SCRIPT_NOTIFY_URL`. The form `discord://ID/TOKEN` works too. Anyone who has that URL can post to the channel, so treat it like a password.
+
+`NOTIFY_EVENTS` lists what to send:
+
+| Name | Message |
+|---|---|
+| `port` | The VPN's forwarded port was given to qBittorrent, or that failed. |
+| `download` | A download finished. See [Download messages](#download-messages). |
+| `vpn` | The VPN connected, came back after an outage, or has another public IP. See [VPN messages](#vpn-messages). |
+| `service` | Native installs only (Proxmox VE, Incus): a service failed, or an update finished. See [Service messages](../../native/README.md#service-messages). Docker sends nothing for it. |
+
+Separate names with commas. An empty value (`NOTIFY_EVENTS=`) turns every message off. If the line is missing, as in an `.env` from before 4.2.0, you get `port`. A name the stack doesn't know is ignored and shows up in the container's log.
+
+After changing either key by hand, recreate Gluetun together with the apps on its network: `docker compose up -d --force-recreate gluetun qbittorrent jackett flaresolverr`. The env-editor does that for you.
+
+Discord being slow or down doesn't hold up the port update. The script waits at most two seconds for the message, which then has about 30 seconds in the background to get through. When it fails, the reason is in Gluetun's log (`docker compose logs gluetun | grep notify`). The Docker stack doesn't keep failed messages; the [native install](../../native/README.md#discord-messages) does, for a day.
+
+To check your webhook, send a test message:
+
+```bash
+docker compose exec gluetun sh /gluetun/notify.sh port info "Test"
+```
+
+No output means it was sent, or that messages are switched off.
+
+#### Download messages
+
+With `download` in `NOTIFY_EVENTS`, you get a message like this when a torrent finishes:
+
+> **Download finished**
+> **Ubuntu 26.04 ISO**
+> 5.8 GiB, category linux, saved to /downloads/linux
+
+qBittorrent has a setting that runs a program when a torrent finishes (**Options → Downloads → Run external program on torrent finished**). The stack fills it in with `scripts/torrent-finished.sh`, so changing `.env` alone isn't enough:
+
+| You use | To switch it on or off |
+|---|---|
+| The env-editor | Press **Apply**. |
+| Unraid, Synology, CasaOS | Edit `.env`, then run your platform's `install.sh --apply`. |
+| TrueNAS | Run the installer again with `TS_NOTIFY_EVENTS=port,download`. |
+
+With plain Docker Compose and no env-editor, edit `.env` and then run these three commands, as a user who can write to the config folder:
+
+```bash
+docker compose stop qbittorrent
+python3 scripts/env-editor/seed_configs.py --env .env --only notify
+docker compose up -d --force-recreate gluetun qbittorrent jackett flaresolverr
+```
+
+- **A program of your own stays.** If qBittorrent already runs something else when a torrent finishes, the stack leaves it alone and sends no download messages. Apply says so.
+- **Taking `download` out** removes the stack's command and nothing else.
+- **Data you already have counts.** A torrent added with all its files already in place also gets a message.
+- **Once per torrent.** A restart or a recheck doesn't send it again. Ticking more files in a finished torrent does, when they finish.
+- **The size is the whole torrent's**, including files you chose to skip.
+- **qBittorrent reads the script as `PUID`.** If its log says `Permission denied`, run `chmod a+r scripts/*.sh`.
+- **If Discord can't be reached**, the script tries three times over about two minutes and then gives up. The reason is in qBittorrent's log: `docker compose logs qbittorrent | grep notify`.
+
+The message goes out through the VPN, like everything else qBittorrent sends.
+
+**Who can read the webhook:** the script runs in the qBittorrent container, so that container gets the webhook too. Any program in there can read it, search plugins included, and could then post to your channel. This is so whenever `NOTIFY_EVENTS` has a value in `.env`, even without `download`, because Compose can only tell empty from not empty. New installs have `NOTIFY_EVENTS=port`, and the env-editor's Apply writes the key too. If you don't want this, delete the `NOTIFY_EVENTS` line from `.env` and recreate the containers as shown above. You then get the `port` messages and qBittorrent doesn't get the webhook. The TrueNAS and CasaOS installers write the webhook into qBittorrent's settings only while `download` is listed.
+
+#### VPN messages
+
+With `vpn` in `NOTIFY_EVENTS`, you get one of these when the VPN comes up:
+
+> **VPN connected**
+> Public IP 203.0.113.7
+
+> **VPN back after 12 min**
+> Public IP 198.51.100.4, was 203.0.113.7
+
+A third one, **VPN public IP changed**, comes when the address changes without an outage.
+
+There is no message at the moment the VPN drops, because nothing can leave the container then. You hear about an outage when it's over. For an alert during one, use something outside this stack that watches Gluetun's health, such as Dockhand.
+
+- **The time counts from when Gluetun gave up.** It checks the connection every minute and keeps retrying a failed check for about two minutes. An outage it recovers from within that time isn't reported.
+- **Stopping Gluetun isn't an outage.** After a stop, an update or a recreate you get "VPN connected", without a duration.
+- **At most three messages an hour**, so a VPN that keeps dropping doesn't flood the channel. The third one says that it's the last for now, and the next one says how many were left out. Outages of ten minutes or more are always reported.
+- **Discord can't be reached?** The script tries again after 20 seconds and after 90 more, then gives up. The reason is in Gluetun's log.
+
+Only Gluetun's `:latest` image can do this, which is what the stack uses. The numbered releases, up to v3.41.3, can't. If you pinned one, it ignores the setting and you get no VPN messages.
 
 ### Ports inside and outside the stack
 

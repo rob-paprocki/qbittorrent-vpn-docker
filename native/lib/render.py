@@ -21,8 +21,9 @@ get subtly wrong, so this reuses the env-editor's own .env parser and does
 all quoting in one place.
 
 Security notes (see native/README.md for the full story):
-  * gluetun.env and filebrowser-admin.pw hold secrets: written 0600,
-    root-owned. systemd (or a root pre-start script) reads them.
+  * gluetun.env, notify.json (the Discord webhook) and filebrowser-admin.pw
+    hold secrets: written 0600, root-owned. systemd (or a root service or
+    pre-start script) reads them.
   * killswitch.nft is the persistent kill switch for the torrent user.
   * The app config folders belong to the torrent user, the same user an
     exploited app would run as. Root never reads or writes files there:
@@ -53,6 +54,8 @@ TORRENT_USER = "torrent"                     # runs the apps (PUID/PGID)
 GLUETUN_USER = "gluetun"                     # OpenVPN drops to this user
 VPN_IFACE = "tun0"   # Gluetun's tunnel name; pinned via VPN_INTERFACE below
 ENV_EDITOR_PORT = 9191
+NOTIFY_SPOOL = Path("/var/lib/torrent-stack/notify")   # queued Discord messages
+GLUETUN_LOCAL = ETC / "gluetun.local.env"    # yours: extra Gluetun settings, loaded last
 GATE_FLAG = ETC / "vpn-configured"           # exists = VPN settings filled in
 KILLSWITCH_TABLE = "torrent_killswitch"
 
@@ -188,9 +191,54 @@ def _is_placeholder(env: dict[str, str], example: dict[str, str], key: str) -> b
     return value == "" or value == example.get(key, "").strip()
 
 
+def sd_unquote(raw: str) -> str:
+    """The value of one KEY=VALUE line as systemd reads it from an
+    EnvironmentFile: quotes group, a backslash keeps the next character
+    (nothing is special inside single quotes)."""
+    out, quote, bare, chars = "", "", False, iter(raw.strip())
+    for char in chars:
+        if quote == "'":
+            if char == quote:
+                quote = ""
+            else:
+                out += char
+        elif char == "\\":
+            after = next(chars, "")
+            out += after if not quote or after in '"\\`$' else char + after
+        elif quote and char == quote:
+            quote = ""
+        elif char in "\"'" and not quote and not bare:
+            quote = char
+        else:
+            out += char
+            bare = bare or not quote
+    return out
+
+
+def local_webhook() -> str:
+    """SCRIPT_NOTIFY_URL from your own gluetun.local.env, or "". Before the
+    queue existed the message script ran with that file's settings, so an
+    install may have its webhook there and not in .env."""
+    try:
+        text = GLUETUN_LOCAL.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        warn(f"cannot read {GLUETUN_LOCAL}: {exc.strerror}")
+        return ""
+    found = ""
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "SCRIPT_NOTIFY_URL":     # a comment has "#" in its key
+            found = sd_unquote(value)
+    return found
+
+
 def settings(root: Path, env_path: Path | None = None) -> dict:
     """Validate .env and return everything the renderers need."""
     env, example = load_env(root, env_path)
+    if _is_placeholder(env, example, "SCRIPT_NOTIFY_URL"):
+        env["SCRIPT_NOTIFY_URL"] = local_webhook()
 
     puid = _int(env, "PUID", 1, 2**31 - 1)
     pgid = _int(env, "PGID", 1, 2**31 - 1)
@@ -243,10 +291,17 @@ def settings(root: Path, env_path: Path | None = None) -> dict:
         "incomplete_root": str(_path(root, env.get("INCOMPLETE_DOWNLOADS", ""), "INCOMPLETE_DOWNLOADS", False)),
         "vpn_configured": not missing,
         "vpn_missing": missing,
+        "notify_configured": not _is_placeholder(env, example, "SCRIPT_NOTIFY_URL"),
+        "download_messages": _wants_download(env),
         "qbit_configured": not qbit_missing,
         "qbit_user": env.get("QBITTORRENT_USER", ""),
         "qbit_password": env.get("QBITTORRENT_PASSWORD", ""),
     }
+
+
+def _wants_download(env: dict[str, str]) -> bool:
+    from seed_configs import download_wanted   # load_env() set sys.path
+    return download_wanted(env)
 
 
 # ---------------------------------------------------------------------------
@@ -395,8 +450,11 @@ def gluetun_env(s: dict, gluetun_ids: tuple[int, int]) -> str:
         ("QBIT_WEBUI_PORT", str(ports["qbittorrent"])),
         ("QBITTORRENT_USER", env.get("QBITTORRENT_USER", "")),
         ("QBITTORRENT_PASSWORD", env.get("QBITTORRENT_PASSWORD", "")),
-        ("SCRIPT_NOTIFY_URL", env.get("SCRIPT_NOTIFY_URL", "")),
         # ---- native-only settings below ----
+        # In place of SCRIPT_NOTIFY_URL and NOTIFY_EVENTS: scripts/notify.sh
+        # hands its messages to the queue, which reads those two from
+        # notify.json. So changing them does not restart Gluetun.
+        ("NOTIFY_QUEUE", str(root / "native" / "lib" / "notify_queue.py")),
         # The kill switch allows exactly this interface name, so pin it.
         # (The Docker image sets the same value.)
         ("VPN_INTERFACE", VPN_IFACE),
@@ -424,6 +482,25 @@ Generated by native/install.sh from /opt/torrent-stack/.env. Do not edit:
 change .env (env-editor) and run `native/install.sh apply`. For extra
 Gluetun settings create /etc/torrent-stack/gluetun.local.env (loaded last).
 """)
+
+
+# ---------------------------------------------------------------------------
+# Discord messages (native/lib/notify_queue.py)
+# ---------------------------------------------------------------------------
+
+def notify_json(s: dict, quiet: bool = False) -> str | None:
+    """The queue's settings, or None when no message is ever to be sent."""
+    import env_io   # load_env() has put its folder on sys.path
+    env = s["env"]
+    if not s["notify_configured"]:
+        return None
+    events, unknown = env_io.split_events(env.get("NOTIFY_EVENTS", ""))
+    if unknown and not quiet:
+        warn(f"NOTIFY_EVENTS: ignoring {', '.join(unknown)} "
+             f"(known: {', '.join(env_io.NOTIFY_EVENTS)})")
+    if not events:
+        return None
+    return json.dumps({"url": env["SCRIPT_NOTIFY_URL"].strip(), "events": events}, indent=2) + "\n"
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +588,7 @@ table inet {KILLSWITCH_TABLE} {{
 APP_RESOLVE = ETC / "app-resolve"          # resolv.conf: nameserver 127.0.0.1
 GLUETUN_RESOLVE = ETC / "gluetun-resolve"  # Gluetun's private, writable copy
 NSSWITCH = ETC / "nsswitch.conf"           # hosts: files dns
+NOTIFY_RESOLV = Path("/run/torrent-notify-resolv.conf")
 RESOLVED_DIR = Path("/run/systemd/resolve")
 
 
@@ -627,6 +705,96 @@ ExecStart=/bin/bash {sd_arg(str(lib_dir / 'stack-check.sh'))}
     out["torrent-killswitch-check.timer"] = f"""[Unit]
 Description=torrent-stack: check the kill switch every minute
 {doc}
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+"""
+
+    # Discord messages: see native/lib/notify_queue.py. The service needs
+    # the network and its queue folder, and nothing else that root can do.
+    out["torrent-notify.service"] = f"""[Unit]
+Description=torrent-stack: send the queued Discord messages
+{doc}
+# Started by the socket, the timer and notify_queue.py, as often as needed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+LogLevelMax=notice
+# Name lookups go to Gluetun's DNS on 127.0.0.1, as for the port script.
+# While Gluetun is stopped nothing answers there, and the container's own
+# servers are next. (They alone are not enough: with the VPN up, one on
+# another private subnet cannot be reached.) The file is written before each
+# run and deleted after it, so that ("-": only if it exists) the first command
+# still sees the container's real resolv.conf.
+ExecStartPre=+/bin/sh -c '{{ echo nameserver 127.0.0.1; grep ^nameserver /etc/resolv.conf; echo options timeout:2 attempts:1; }} >{NOTIFY_RESOLV}'
+ExecStopPost=+/bin/rm -f {NOTIFY_RESOLV}
+BindReadOnlyPaths=-{NOTIFY_RESOLV}:{resolv_target()}
+BindReadOnlyPaths={NSSWITCH}:/etc/nsswitch.conf
+ExecStart=/usr/bin/python3 -I {sd_arg(str(lib_dir / 'notify_queue.py'))} run
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+# notify.sh's temporary files. A stop in the middle of a send can leave them
+# behind, so they go away with the service.
+TemporaryFileSystem=/dev/shm
+# The public IP, for the VPN messages. Only the file: Gluetun makes its folder
+# with mode 644, which root cannot enter without capabilities.
+BindReadOnlyPaths=-/tmp/gluetun/ip
+ProtectSystem=strict
+ReadWritePaths={NOTIFY_SPOOL}
+"""
+
+    # Started through OnFailure= (failure_dropins()), with the failed unit's
+    # name after the @. No OnFailure= of its own: a failing notifier must not
+    # start itself again. Root's files are readable without any capability;
+    # the one it keeps is for an .env that belongs to another user.
+    out["torrent-notify@.service"] = f"""[Unit]
+Description=torrent-stack: Discord message about a failure of %i
+{doc}
+ConditionPathExists={ETC}/notify.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+LogLevelMax=notice
+TimeoutStartSec=60
+ExecStart=/usr/bin/python3 -I {sd_arg(str(lib_dir / 'notify_service.py'))} failed %i
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+PrivateTmp=yes
+TemporaryFileSystem=/dev/shm
+ProtectSystem=strict
+ReadWritePaths={NOTIFY_SPOOL}
+"""
+
+    out["torrent-notify.socket"] = f"""[Unit]
+Description=torrent-stack: where the apps hand over a Discord message
+{doc}
+ConditionPathExists={ETC}/notify.json
+
+[Socket]
+ListenDatagram=/run/torrent-notify.sock
+# Root and the torrent group may write to it; nobody else may.
+SocketUser=root
+SocketGroup={TORRENT_USER}
+SocketMode=0620
+RemoveOnStop=yes
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
+"""
+
+    out["torrent-notify.timer"] = f"""[Unit]
+Description=torrent-stack: try the queued Discord messages again every minute
+{doc}
+ConditionPathExists={ETC}/notify.json
 
 [Timer]
 OnBootSec=1min
@@ -790,6 +958,25 @@ WantedBy=multi-user.target
     return out
 
 
+FAILURE_DROPIN = "notify.conf"
+
+
+def failure_dropins(s: dict) -> dict[Path, str | None]:
+    """The files that make systemd report a failed unit to Discord, or None
+    for each while NOTIFY_EVENTS does not list service.
+
+    Drop-ins and not a line in the units themselves: switching this on or off
+    then changes no unit's own file, so nothing restarts, and an install that
+    never asks for these messages has the same units as before. The notifier's
+    own units get none."""
+    settings_json = notify_json(s, quiet=True)
+    wanted = settings_json is not None and "service" in json.loads(settings_json)["events"]
+    content = ("# Generated by native/install.sh (NOTIFY_EVENTS lists service). Do not edit.\n"
+               "[Unit]\nOnFailure=torrent-notify@%N.service\n")
+    return {UNIT_DIR / f"torrent-{svc}.service.d" / FAILURE_DROPIN: content if wanted else None
+            for svc in [*SERVICES, "killswitch", "killswitch-check"]}
+
+
 # ---------------------------------------------------------------------------
 # App configs
 # ---------------------------------------------------------------------------
@@ -808,6 +995,9 @@ def app_envs(s: dict, bootstrap_password: str | None) -> dict[str, tuple[str, in
             ("XDG_DATA_HOME", f"{cfg}/qbittorrent"),
             ("XDG_CACHE_HOME", f"{cfg}/qbittorrent/.cache"),
             ("QBIT_WEBUI_PORT", str(ports["qbittorrent"])),
+            # For scripts/torrent-finished.sh: the message goes to the
+            # root-only queue, so the webhook never reaches qBittorrent.
+            ("NOTIFY_QUEUE", str(Path(s["root"]) / "native" / "lib" / "notify_queue.py")),
         ], header), 0o644),
         "jackett": (env_file(common + [
             ("HOME", f"{cfg}/jackett"),
@@ -887,10 +1077,12 @@ def move_webui_keys(text: str) -> tuple[str, list[tuple[str, str]]]:
     return "\n".join(out) + ("\n" if text.endswith("\n") or not text else ""), moved
 
 
-def qbittorrent_conf(s: dict, current: str) -> str:
-    """Point qBittorrent at the real paths (the Docker seed uses /downloads)."""
+def qbittorrent_conf(s: dict, current: str) -> tuple[str, str]:
+    """Point qBittorrent at the real paths (the Docker seed uses /downloads),
+    and set or remove its "torrent finished" program (NOTIFY_EVENTS=download).
+    Returns (text, a line for the user or "")."""
     sys.path.insert(0, str(Path(s["root"]) / "scripts" / "env-editor"))
-    from seed_configs import _upsert_ini  # Qt-INI aware key upsert
+    from seed_configs import _upsert_ini, qbit_finished_hook
 
     text, moved = move_webui_keys(current)
     for key, value in moved:
@@ -905,7 +1097,7 @@ def qbittorrent_conf(s: dict, current: str) -> str:
         ("WebUI", "RootFolder", str(LIB / "vuetorrent")),
     ]:
         text = _upsert_ini(text, section, key, value)
-    return text
+    return qbit_finished_hook(text, s["download_messages"], s["root"])
 
 
 def jackett_server_config(s: dict, current: str) -> str | None:
@@ -985,7 +1177,10 @@ def app_config_changes(s: dict, dry_run: bool) -> dict[str, list[str]]:
     qconf = cfg / "qbittorrent" / "qBittorrent" / "qBittorrent.conf"
     current = read_app_file(qconf)
     if current is not None:
-        w.write(qconf, qbittorrent_conf(s, current), ["qbittorrent"], 0o644, ids)
+        new, message = qbittorrent_conf(s, current)
+        w.write(qconf, new, ["qbittorrent"], 0o644, ids)
+        if message and not dry_run:
+            print(f"render: {message}", file=sys.stderr)
 
     sconf = cfg / "jackett" / "Jackett" / "ServerConfig.json"
     current = read_app_file(sconf)
@@ -1096,6 +1291,13 @@ def write_all(s: dict, dry_run: bool) -> dict:
 
     w.write(ETC / "gluetun.env", gluetun_env(s, gluetun_ids), ["gluetun"], 0o600)
     w.write(ETC / "killswitch.nft", killswitch(s), ["killswitch"])
+    # Read for every message, so nothing restarts. native/install.sh starts
+    # or stops the queue's socket and timer by whether this file exists.
+    queue_settings = notify_json(s)
+    if queue_settings is None:
+        w.remove(ETC / "notify.json", ["-"])
+    else:
+        w.write(ETC / "notify.json", queue_settings, [], 0o600)
 
     # The apps' private DNS files (see dns_view()).
     w.write(NSSWITCH, NSSWITCH_CONF, [])
@@ -1128,7 +1330,15 @@ def write_all(s: dict, dry_run: bool) -> dict:
         svc = unit.removeprefix("torrent-").rsplit(".", 1)[0]
         if svc.startswith("killswitch"):
             svc = "killswitch"
+        svc = svc.rstrip("@")           # torrent-notify@.service
         w.write(UNIT_DIR / unit, content, [svc, "_units"])
+    for path, wanted in failure_dropins(s).items():
+        if wanted is not None:
+            w.write(path, wanted, ["_units"])
+        elif path.exists():
+            w.remove(path, ["_units"])
+            if not dry_run and not any(path.parent.iterdir()):
+                path.parent.rmdir()     # not when it holds a drop-in of yours
 
     # Gluetun keeps servers.json and friends in /gluetun (a volume in Docker).
     w.symlink(Path("/gluetun"), cfg / "gluetun", ["gluetun"])
@@ -1137,7 +1347,13 @@ def write_all(s: dict, dry_run: bool) -> dict:
     # owns those folders. Only what the renderers need is passed: no .env
     # values, no passwords.
     safe = {k: s[k] for k in ("root", "config_root", "downloads_root",
-                              "incomplete_root", "ports")}
+                              "incomplete_root", "ports", "download_messages")}
+    # qBittorrent runs the download script as the torrent user: it must be
+    # able to read it, whatever umask the checkout was made under.
+    if s["download_messages"] and not dry_run:
+        sys.path.insert(0, str(Path(s["root"]) / "scripts" / "env-editor"))
+        from seed_configs import make_hook_scripts_readable
+        make_hook_scripts_readable(Path(s["root"]))
     for svc, paths in as_user(*torrent_ids, app_config_changes, safe, dry_run).items():
         w.changed.setdefault(svc, []).extend(paths)
 

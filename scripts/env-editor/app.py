@@ -15,6 +15,7 @@ Two modes, chosen by the TS_MODE environment variable:
 """
 from __future__ import annotations
 
+import contextlib
 import difflib
 import functools
 import json
@@ -56,6 +57,20 @@ NATIVE_INSTALLER = REPO / "native" / "install.sh"
 # quoting), so a password holding " or \\ survives being shown in the form
 # and saved again, and the login check measures what Compose passes on.
 _parse_env = env_io.parse_env_literal
+
+
+def _current_env() -> dict[str, str]:
+    """.env as the form shows it and compares with it.
+
+    A key that is missing from an older .env counts as the value the stack
+    uses then, and NOTIFY_EVENTS is written the way the form submits it.
+    Otherwise every save would report a change nobody made, and restart
+    Gluetun for it.
+    """
+    env = {**env_io.WHEN_MISSING, **_parse_env(ENV_PATH)}
+    env["NOTIFY_EVENTS"] = ",".join(env_io.split_events(env["NOTIFY_EVENTS"])[0])
+    return env
+
 
 app = Flask(__name__)
 app.secret_key = secrets.token_hex(32)
@@ -124,7 +139,7 @@ def require_auth(fn):
 @app.route("/")
 @require_auth
 def form_page():
-    current = _parse_env(ENV_PATH)
+    current = _current_env()
     example = _parse_env(ENV_EXAMPLE)
     return _render_form({f["name"]: current.get(f["name"], example.get(f["name"], ""))
                          for f in env_io.FIELDS})
@@ -159,14 +174,14 @@ def preview():
     problem = _values_problem(submitted)
     if problem:
         return _render_form(submitted, problem)
-    current = _parse_env(ENV_PATH)
+    current = _current_env()
     changed = {k: (current.get(k, ""), v) for k, v in submitted.items()
                if current.get(k, "") != v}
     services, seeders, remove = restart_map.resolve(set(changed.keys()), submitted)
     all_services = restart_map.all_services(submitted)
     if NATIVE:
         services, seeders, remove, all_services = _native_plan(
-            services, seeders, all_services, set(changed))
+            services, seeders, all_services, set(changed), submitted)
         if not changed:
             # Offer to apply .env again, for example after an Apply that
             # failed half-way (the values were already saved then).
@@ -198,9 +213,13 @@ def apply():
     if problem:
         return _render_form(submitted, problem)
 
-    current = _parse_env(ENV_PATH)
+    current = _current_env()
     changed_keys = {k for k, v in submitted.items() if current.get(k, "") != v}
     services, seeders, remove = restart_map.resolve(changed_keys, submitted)
+
+    if NATIVE:      # before .env changes: this looks at the install as it is
+        services, seeders, remove, _all = _native_plan(
+            services, seeders, [], changed_keys, submitted)
 
     env_io.write_env(ENV_PATH, ENV_EXAMPLE, submitted)
 
@@ -210,15 +229,22 @@ def apply():
         return render_template("applied.html", log=log, services=services,
                                native=True)
 
-    config_root = Path(submitted.get("CONFIG_PATH") or "./configs")
-    if not config_root.is_absolute():
-        config_root = (REPO / config_root).resolve()
+    config_root = _config_root(submitted)
 
     # Always ensure Jackett API key exists; it's needed to wire qBit → Jackett.
     api_key = seed_configs.ensure_jackett_api_key(config_root)
     log.append(f"Jackett API key present ({api_key[:4]}…)")
 
-    if "qbit" in seeders or not changed_keys:
+    reseed = "qbit" in seeders or not changed_keys
+    # qBittorrent's "torrent finished" program, set only while NOTIFY_EVENTS
+    # lists "download".
+    wanted = seed_configs.download_wanted(submitted)
+    if wanted:
+        seed_configs.make_hook_scripts_readable(REPO)
+    hook_changes, hook_message = seed_configs.seed_qbit_finished_hook(
+        config_root, wanted, write=False)
+
+    if reseed or hook_changes:
         # qBittorrent writes the settings it holds in memory back to
         # qBittorrent.conf when it stops, so a file seeded while it runs
         # would lose the new login as `up -d` recreates it. Stop it first;
@@ -232,18 +258,23 @@ def apply():
             log.append(f"[exit {proc.returncode}] {proc.stderr.strip()}")
         if "qbittorrent" not in services:
             services = sorted([*services, "qbittorrent"])
-        seed_configs.seed_qbittorrent(
-            config_root,
-            submitted["QBITTORRENT_USER"],
-            submitted["QBITTORRENT_PASSWORD"],
-        )
-        # In Docker mode Jackett always listens on 9117 inside the shared
-        # Gluetun network; JACKETT_PORT is only the host-side port that
-        # compose.yaml publishes. qBittorrent reaches Jackett from inside.
-        seed_configs.seed_qbit_jackett_wiring(
-            config_root, api_key, "127.0.0.1", 9117,
-        )
-        log.append("Seeded qBittorrent.conf (PBKDF2 + search plugin)")
+        if reseed:
+            seed_configs.seed_qbittorrent(
+                config_root,
+                submitted["QBITTORRENT_USER"],
+                submitted["QBITTORRENT_PASSWORD"],
+            )
+            # In Docker mode Jackett always listens on 9117 inside the shared
+            # Gluetun network; JACKETT_PORT is only the host-side port that
+            # compose.yaml publishes. qBittorrent reaches Jackett from inside.
+            seed_configs.seed_qbit_jackett_wiring(
+                config_root, api_key, "127.0.0.1", 9117,
+            )
+            log.append("Seeded qBittorrent.conf (PBKDF2 + search plugin)")
+        # Read again: qBittorrent has just saved its own settings.
+        hook_message = seed_configs.seed_qbit_finished_hook(config_root, wanted)[1]
+    if hook_message:
+        log.append(hook_message)
 
     # FileBrowser is not seeded: compose.yaml hands it QBITTORRENT_PASSWORD
     # as FILEBROWSER_ADMIN_PASSWORD, and it sets user admin's password from
@@ -348,11 +379,42 @@ NATIVE_EXTRA_RESTARTS: dict[str, list[str]] = {
     "FILEBROWSER_PORT": ["gluetun"],
     "FLARESOLVERR_PORT": ["jackett"],
 }
+# Natively these are read for each message from a file that Apply writes, so
+# changing them restarts nothing (except as _native_plan says for "download").
+NATIVE_NO_RESTART = {"SCRIPT_NOTIFY_URL", "NOTIFY_EVENTS"}
+
+
+def _config_root(values: dict[str, str]) -> Path:
+    """CONFIG_PATH; a relative one is relative to the folder holding .env."""
+    root = Path(values.get("CONFIG_PATH") or "./configs")
+    return root if root.is_absolute() else (REPO / root).resolve()
+
+
+def _finished_hook_pending(submitted: dict[str, str]) -> bool:
+    """Will Apply set or remove qBittorrent's "torrent finished" program?
+
+    This runs as root, and qBittorrent.conf belongs to the torrent user, who
+    could have put anything there. So a separate process that has become that
+    user looks. Any trouble means "no": native/install.sh decides for itself.
+    """
+    # The user the file belongs to now; Apply may be about to change it.
+    owner = _current_env() if ENV_PATH.exists() else submitted
+    as_user = ["--as-user", f"{owner.get('PUID')}:{owner.get('PGID')}"] if os.geteuid() == 0 else []
+    try:
+        with _private_env(submitted) as env_file:
+            return subprocess.run(
+                [sys.executable, "-I", str(REPO / "scripts" / "env-editor" / "seed_configs.py"),
+                 "--env", env_file, "--config-root", str(_config_root(submitted)),
+                 "--only", "notify", "--check-finished-hook", *as_user],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode == 3
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _native_plan(services: list[str], seeders: list[str],
-                 all_services: list[str], changed_keys: set[str]):
-    """Adjust a Docker restart plan for native mode.
+                 all_services: list[str], changed_keys: set[str],
+                 submitted: dict[str, str]):
+    """The restart plan for native mode, from the Docker one.
 
     Profiled services (Watchtower) do not exist natively: updates are
     `native/install.sh update`. FileBrowser has no seeder in either mode:
@@ -360,7 +422,13 @@ def _native_plan(services: list[str], seeders: list[str],
     every time.
     """
     profiled = set(restart_map.PROFILED)
+    if changed_keys & NATIVE_NO_RESTART:
+        services = restart_map.resolve(changed_keys - NATIVE_NO_RESTART, {})[0]
     extra = {svc for key in changed_keys for svc in NATIVE_EXTRA_RESTARTS.get(key, [])}
+    # Apply restarts qBittorrent when it sets or removes its "torrent
+    # finished" program (NOTIFY_EVENTS=download), so say so.
+    if _finished_hook_pending(submitted):
+        extra.add("qbittorrent")
     services = sorted((set(services) | extra) - profiled)
     all_services = [s for s in all_services if s not in profiled]
     return services, seeders, [], all_services
@@ -373,9 +441,9 @@ def _apply_native(changed_keys: set[str], services: list[str],
     The installer stops the units first, then seeds and re-renders, then
     starts them, so qBittorrent cannot overwrite the freshly seeded
     password with its old in-memory settings while shutting down.
+    services and seeders come from _native_plan().
     Returns the services that were restarted.
     """
-    services, seeders, _remove, _all = _native_plan(services, seeders, [], changed_keys)
     cmd = ["bash", str(NATIVE_INSTALLER), "apply"]
     # Same rule as Docker mode: seed qBittorrent when its credentials
     # changed, or when Apply was pressed with nothing changed.
@@ -425,22 +493,29 @@ def _values_problem(submitted: dict[str, str]) -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def _private_env(values: dict[str, str]):
+    """The values as an .env file of their own (never .env itself), 0600."""
+    fd, tmp = tempfile.mkstemp(prefix=".env.check.", dir=str(CREDS_PATH.parent))
+    os.close(fd)  # mkstemp made it 0600; write_env keeps that mode
+    try:
+        env_io.write_env(Path(tmp), ENV_EXAMPLE, values)
+        yield tmp
+    finally:
+        os.unlink(tmp)
+
+
 def _native_check(submitted: dict[str, str]) -> str | None:
     """Ask native/lib/render.py whether the submitted values are usable.
 
     Returns its error message, or None when they are fine. The values are
     written to a private temporary file (never to .env) for the check.
     """
-    fd, tmp = tempfile.mkstemp(prefix=".env.check.", dir=str(CREDS_PATH.parent))
-    os.close(fd)  # mkstemp made it 0600; write_env keeps that mode
-    try:
-        env_io.write_env(Path(tmp), ENV_EXAMPLE, submitted)
+    with _private_env(submitted) as tmp:
         proc = subprocess.run(
             [sys.executable, "-I", str(REPO / "native" / "lib" / "render.py"),
              "--root", str(REPO), "info", "--env", tmp],
             capture_output=True, text=True, timeout=60)
-    finally:
-        os.unlink(tmp)
     if proc.returncode == 0:
         return None
     text = (proc.stderr or proc.stdout).strip()
@@ -457,6 +532,9 @@ def _collect_form(form) -> dict[str, str]:
         name = f["name"]
         if f["type"] == "toggle":
             out[name] = "on" if form.get(name) == "on" else "off"
+        elif f["type"] == "checklist":
+            ticked = form.getlist(name)
+            out[name] = ",".join(c for c in f["choices"] if c in ticked)
         else:
             out[name] = (form.get(name) or "").strip()
     return out

@@ -21,7 +21,9 @@ CasaOS rendering makes on purpose:
   * `restart: true` on the depends_on of the apps behind Gluetun, while
     compose.yaml does not have it yet (requested as a change there; once it
     lands, both sides are equal and nothing needs allowing). Reported as a
-    note so it stays visible.
+    note so it stays visible;
+  * qBittorrent's SCRIPT_NOTIFY_URL is empty while NOTIFY_EVENTS does not
+    list download, where compose.yaml can only test for an empty value.
 
 Everything else must be equal, FileBrowser's database path, admin password
 and extra group (group_add: PGID) included. Jackett and FlareSolverr are
@@ -117,6 +119,10 @@ def main() -> int:
                 print(f"note: services.{name}.depends_on.{dep}.restart is true here, "
                       "not yet in compose.yaml (allowed)")
                 theirs["restart"] = True
+    ours, theirs = (doc["services"]["qbittorrent"]["environment"] for doc in (casa, repo))
+    events = (theirs.get("NOTIFY_EVENTS") or "").replace(",", " ").lower().split()
+    if "download" not in events and ours.get("SCRIPT_NOTIFY_URL") == "":
+        theirs["SCRIPT_NOTIFY_URL"] = ""
     problems = diff(casa["services"], repo["services"], "services")
     for p in problems:
         print(p)

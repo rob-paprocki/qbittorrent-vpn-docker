@@ -10,6 +10,39 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-24
+**Upgrading:** nothing to do, and you get the same Discord messages as before. One exception: if a native install sets `SCRIPT_NOTIFY_URL` in both `.env` and `gluetun.local.env`, put the value you want in `.env`, because that one now wins. The next update recreates Gluetun and the apps on its network (native installs restart `torrent-gluetun` and `torrent-qbittorrent` once), so downloads pause for a moment. If you copy the files over by hand, copy the whole repository, because `compose.yaml` now mounts files from `scripts/`.
+
+### Added
+
+- `NOTIFY_EVENTS` in `.env` and the env-editor chooses which Discord messages the stack sends: `port` for the VPN's forwarded port, `download` for finished downloads, `vpn` for the VPN connection and `service` for trouble with a native install. Without the key you get `port`, as today; an empty value turns every message off. The TrueNAS, Unraid, Synology and CasaOS installers also take it as `TS_NOTIFY_EVENTS`. On Proxmox VE and Incus, set it in the env-editor, or in the container's `.env` followed by `native/install.sh apply`.
+- A Discord message when a download finishes, with its name, size, category and folder. Add `download` to `NOTIFY_EVENTS`, then press Apply in the env-editor or run your platform's installer again, so that qBittorrent is told to run the message script. If qBittorrent already runs a program of your own when a torrent finishes, the stack leaves it alone and sends no download messages. In Docker they go through the VPN. A native install holds them while Gluetun is not running.
+- Discord messages about the VPN: connected, back after an outage (and how long it lasted), and a new public IP. Add `vpn` to `NOTIFY_EVENTS`. You get at most three an hour, plus every outage of ten minutes or more. An outage is reported when it's over, because nothing can be sent while the VPN is down. In Docker this needs Gluetun's `latest` image; the numbered releases up to v3.41.3 ignore it.
+- Discord messages about a native install (Proxmox VE, Incus). Add `service` to `NOTIFY_EVENTS` to hear when a service crashes or keeps restarting, when the kill switch had to be loaded again, and what an update or Apply changed or why it failed. The message shows the last log lines. The passwords and keys the stack knows are removed from them, and so is most of what looks like one, but an unusual secret in a log line could get through. Docker sends nothing for it.
+- `SCRIPT_NOTIFY_URL` also takes the form `discord://ID/TOKEN`.
+- Native installs queue their Discord messages. One that can't be sent, because the VPN or Discord is down, is retried every minute for up to 24 hours and shows when it was written. `native/install.sh status` says how many are waiting.
+
+### Changed
+
+- Changing the Discord webhook in the env-editor restarts nothing on a native install.
+- Native installs: a `SCRIPT_NOTIFY_URL` in your own `gluetun.local.env` still works, but `.env` now comes first. It's used only when `.env` has no webhook. After changing it there, run `native/install.sh apply`.
+
+### Fixed
+
+- With ProtonVPN, the forwarded port could be lost and replaced by another one about a minute after a start. ProtonVPN drops a port that isn't refreshed within 60 seconds, and Gluetun starts refreshing only when the port script has ended. The script waited up to two minutes for qBittorrent, and also for a slow Discord. It now ends within seconds and keeps trying in the background. If that hasn't worked after five minutes, you get a `port` message.
+- The port script reported success without checking. It now reads the port back from qBittorrent, and tries again if qBittorrent didn't take it.
+- The port script couldn't log in to qBittorrent when the password contained `&`, `%` or `+`.
+- A Discord message that hits the rate limit is sent again once, or from the queue on a native install. One that fails says why in Gluetun's log.
+- Native installs: after Gluetun was killed, for example because the container ran out of memory, a WireGuard VPN didn't connect again until the container was rebooted.
+- Native installs: `update` and `apply` reported success when they could not write the config files from `.env`. They now stop with the error.
+- Changing the Discord webhook in the env-editor (Docker) left qBittorrent, Jackett and FlareSolverr without a network until they were recreated too. It now recreates them together with Gluetun.
+
+### Security
+
+- **Docker, Unraid and Synology: programs in the qBittorrent container, search plugins included, can now read the Discord webhook when `NOTIFY_EVENTS` is set in `.env`**, whatever it lists. The download message is sent from there. New installs have `NOTIFY_EVENTS=port`, and Apply in the env-editor adds the key to an older `.env`. To keep the webhook out of that container, delete the `NOTIFY_EVENTS` line from `.env`; you then get the `port` messages only. TrueNAS and CasaOS hand it over only while `NOTIFY_EVENTS` lists `download`. On native installs the apps never get it.
+- The Discord webhook no longer shows up in the process list while a message is sent, and neither does the qBittorrent password while the port is set.
+- On native installs the webhook moved from Gluetun's environment into a file only root can read.
+
 ## [4.1.1] - 2026-12-23
 **Upgrading:** Docker installs have nothing to do; their images update on their own. On Proxmox VE and Incus, run `bash /opt/torrent-stack/native/install.sh self-update` in the container. FileBrowser has security fixes, so don't leave that one for later.
 

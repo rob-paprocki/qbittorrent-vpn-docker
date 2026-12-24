@@ -121,7 +121,7 @@ readonly COMPOSE_KEYS=(
   WIREGUARD_PRIVATE_KEY WIREGUARD_ADDRESSES PORT_FORWARD_ONLY
   VPN_PORT_FORWARDING SERVER_COUNTRIES
   QBIT_WEBUI_PORT JACKETT_PORT FLARESOLVERR_PORT FILEBROWSER_PORT
-  QBITTORRENT_USER QBITTORRENT_PASSWORD SCRIPT_NOTIFY_URL
+  QBITTORRENT_USER QBITTORRENT_PASSWORD SCRIPT_NOTIFY_URL NOTIFY_EVENTS
   COMPOSE_PROFILES WATCHTOWER_NOTIFICATION_URL WATCHTOWER_NOTIFICATION_LEVEL
   WATCHTOWER_TITLE_TAG WATCHTOWER_SCHEDULE
 )
@@ -144,7 +144,7 @@ readonly FLARESOLVERR_INTERNAL_PORT=8191
 readonly FILEBROWSER_UID=1000
 
 # Label on every container: a hash of that service's definition (for
-# Gluetun, also of update-qbittorrent.sh). It tells, from `docker ps`, which
+# Gluetun, also of the two scripts it mounts). It tells, from `docker ps`, which
 # containers CasaOS has really switched to the new definition.
 readonly REV_LABEL="io.github.rob-paprocki.torrent-stack.rev"
 
@@ -249,6 +249,9 @@ Environment variables (all optional; they also pre-fill the questions):
   the file; chmod 600 it):
   TS_WIREGUARD_PRIVATE_KEY_FILE, TS_OPENVPN_PASSWORD_FILE,
   TS_QBITTORRENT_PASSWORD_FILE, TS_SCRIPT_NOTIFY_URL_FILE
+  TS_NOTIFY_EVENTS=port      Which messages go to that Discord webhook,
+                             comma-separated: port, download, vpn, service
+                             (service sends nothing here); empty for none.
   TS_SOURCE_DIR=/path        Copy this local checkout instead of downloading.
   TS_REF=main                Branch or tag to download.  TS_REPO_URL  for a fork.
                              --update remembers both from the last download.
@@ -1323,6 +1326,8 @@ wizard() {
   # An unused placeholder webhook would make the port script post to a
   # made-up Discord URL; empty means "no notifications".
   set_setting SCRIPT_NOTIFY_URL "$notify"
+  # Only when given: an existing .env keeps its value, or stays without one.
+  if [[ -n "${TS_NOTIFY_EVENTS+x}" ]]; then set_setting NOTIFY_EVENTS "$TS_NOTIFY_EVENTS"; fi
   if [[ "$watchtower" == 1 ]]; then
     set_setting COMPOSE_PROFILES "watchtower"
   else
@@ -1341,6 +1346,9 @@ load_env() { # FILE
   for key in "${COMPOSE_KEYS[@]}"; do
     E[$key]=$(env_get "$1" "$key")
   done
+  # compose.yaml's ${NOTIFY_EVENTS-port}: an .env from before this key
+  # existed means "port"; one that sets it to nothing means no messages.
+  if [[ -z "$(env_key_lines "$1" NOTIFY_EVENTS)" ]]; then E[NOTIFY_EVENTS]=port; fi
 }
 
 # check_inline_values: every value is written into the CasaOS YAML. CasaOS
@@ -1500,13 +1508,22 @@ ipv6_sysctl_block() {
   fi
 }
 
+# download_listed: NOTIFY_EVENTS lists download (read as notify.sh does).
+download_listed() {
+  local events=${E[NOTIFY_EVENTS],,}
+  [[ ",${events//[[:space:]]/,}," == *,download,* ]]
+}
+
 # render_compose OUT: write the CasaOS app YAML for the values in E. It
 # mirrors compose.yaml service for service (the test suite compares the two
 # with `docker compose config`), with three CasaOS differences:
 #   1. every ${VAR} is written out: CasaOS substitutes variables from its own
 #      environment, not from .env, and keeps no .env next to the app;
 #   2. every path is absolute: CasaOS loads the YAML in a temporary folder,
-#      so ./update-qbittorrent.sh would point nowhere;
+#      so ./update-qbittorrent.sh would point nowhere (repository files from
+#      before scripts/notify.sh, notify-vpn.sh or torrent-finished.sh existed
+#      are rendered without those mounts, because Docker would make a folder
+#      in their place);
 #   3. x-casaos metadata: one dashboard app, opened on qBittorrent's port.
 # Two more differences (the test suite's drift check allows exactly these):
 #   4. `restart: true` on depends_on: when the app is restarted, Compose
@@ -1514,11 +1531,17 @@ ipv6_sysctl_block() {
 #      new network instead of keeping the dead one of the old Gluetun
 #      (reported for a change in compose.yaml too);
 #   5. a revision label on each service (see REV_LABEL and finalize_rendering).
+# And one that the test suite's check allows for as well:
+#   6. qBittorrent gets the Discord webhook only while NOTIFY_EVENTS lists
+#      download. compose.yaml can only leave it out while that is empty.
 # Watchtower is included only when COMPOSE_PROFILES turns it on.
 render_compose() {
   local out=$1 c=${E[CONFIG_PATH]} qp=${E[QBIT_WEBUI_PORT]} jp=${E[JACKETT_PORT]}
   local fp=${E[FLARESOLVERR_PORT]} bp=${E[FILEBROWSER_PORT]}
-  local key
+  local key notify_sh="" finished_sh="" vpn_sh=""
+  if [[ -f "${SRC_DIR}/scripts/notify.sh" ]]; then notify_sh=1; fi
+  if [[ -n "$notify_sh" && -f "${SRC_DIR}/scripts/torrent-finished.sh" ]]; then finished_sh=1; fi
+  if [[ -n "$notify_sh" && -f "${SRC_DIR}/scripts/notify-vpn.sh" ]]; then vpn_sh=1; fi
   (
     umask 077
     : >"$out"
@@ -1548,6 +1571,8 @@ $(port_entry "$FLARESOLVERR_INTERNAL_PORT" "$fp")
     volumes:
 $(bind_entry "${c}/gluetun" /gluetun)
 $(bind_entry "${STACK_DIR}/update-qbittorrent.sh" /gluetun/update-qbittorrent.sh ro)
+$([[ -z "$notify_sh" ]] || bind_entry "${STACK_DIR}/scripts/notify.sh" /gluetun/notify.sh ro)
+$([[ -z "$vpn_sh" ]] || bind_entry "${STACK_DIR}/scripts/notify-vpn.sh" /gluetun/notify-vpn.sh ro)
 $(ipv6_sysctl_block)
     environment:
       VPN_SERVICE_PROVIDER: $(v VPN_PROVIDER)
@@ -1562,10 +1587,12 @@ $(ipv6_sysctl_block)
       SERVER_COUNTRIES: $(v SERVER_COUNTRIES)
       TZ: $(v TZ)
       VPN_PORT_FORWARDING_UP_COMMAND: /gluetun/update-qbittorrent.sh
+$([[ -z "$vpn_sh" ]] || printf '      VPN_%s_COMMAND: /bin/sh /gluetun/notify-vpn.sh %s\n' UP up DOWN down)
       QBIT_WEBUI_PORT: $(v QBIT_WEBUI_PORT)
       QBITTORRENT_USER: $(v QBITTORRENT_USER)
       QBITTORRENT_PASSWORD: $(v QBITTORRENT_PASSWORD)
       SCRIPT_NOTIFY_URL: $(v SCRIPT_NOTIFY_URL)
+      NOTIFY_EVENTS: $(v NOTIFY_EVENTS)
     healthcheck:
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 1m30s
@@ -1588,7 +1615,8 @@ $(xenv SERVER_COUNTRIES "VPN exit countries, comma-separated")
 $(xenv VPN_PORT_FORWARDING "on: ask the provider for a forwarded port")
 $(xenv QBITTORRENT_USER "qBittorrent login used by the port-forward script")
 $(xenv QBITTORRENT_PASSWORD "qBittorrent password used by the port-forward script")
-$(xenv SCRIPT_NOTIFY_URL "Discord webhook for port-forward messages (optional)")
+$(xenv SCRIPT_NOTIFY_URL "Discord webhook for the stack's messages (optional)")
+$(xenv NOTIFY_EVENTS "Which messages to send there: port, download, vpn, service")
       ports:
 $(xport "$qp" "qBittorrent web UI (served through Gluetun)")
 $(xport "$JACKETT_INTERNAL_PORT" "Jackett web UI (served through Gluetun; change JACKETT_PORT in .env)")
@@ -1596,6 +1624,8 @@ $(xport "$FLARESOLVERR_INTERNAL_PORT" "FlareSolverr API (served through Gluetun;
       volumes:
 $(xvol /gluetun "Gluetun state (forwarded port, servers list)")
 $(xvol /gluetun/update-qbittorrent.sh "Port-forward script from the repository (read-only)")
+$([[ -z "$notify_sh" ]] || xvol /gluetun/notify.sh "Discord helper from the repository (read-only)")
+$([[ -z "$vpn_sh" ]] || xvol /gluetun/notify-vpn.sh "VPN message script from the repository (read-only)")
 
   # Cloudflare challenge solver for Jackett.
   flaresolverr:
@@ -1628,10 +1658,14 @@ $(xvol /config "FlareSolverr settings")
       PGID: $(v PGID)
       TZ: $(v TZ)
       DOCKER_MODS: ghcr.io/vuetorrent/vuetorrent-lsio-mod:latest
+      SCRIPT_NOTIFY_URL: $(if download_listed; then v SCRIPT_NOTIFY_URL; else q ""; fi)
+      NOTIFY_EVENTS: $(v NOTIFY_EVENTS)
     volumes:
 $(bind_entry "${c}/qbittorrent" /config)
 $(bind_entry "${E[DOWNLOADS_PATH]}" /downloads)
 $(bind_entry "${E[INCOMPLETE_DOWNLOADS]}" /downloads/incomplete)
+$([[ -z "$finished_sh" ]] || bind_entry "${STACK_DIR}/scripts/torrent-finished.sh" /opt/torrent-stack/scripts/torrent-finished.sh ro)
+$([[ -z "$finished_sh" ]] || bind_entry "${STACK_DIR}/scripts/notify.sh" /opt/torrent-stack/scripts/notify.sh ro)
     depends_on:
       gluetun:
         condition: service_healthy
@@ -1650,6 +1684,8 @@ $(xenv TZ "Time zone")
 $(xvol /config "qBittorrent settings")
 $(xvol /downloads "Finished downloads")
 $(xvol /downloads/incomplete "Downloads in progress")
+$([[ -z "$finished_sh" ]] || xvol /opt/torrent-stack/scripts/torrent-finished.sh "Download-finished script from the repository (read-only)")
+$([[ -z "$finished_sh" ]] || xvol /opt/torrent-stack/scripts/notify.sh "Discord helper from the repository (read-only)")
 
   # Jackett indexer proxy.
   jackett:
@@ -1787,23 +1823,26 @@ EOF
   finalize_rendering "$out"
 }
 
-# port_script: the update-qbittorrent.sh Gluetun will mount (the stack's
-# copy once there is one).
-port_script() {
-  if [[ -f "${STACK_DIR}/update-qbittorrent.sh" ]]; then
-    printf '%s' "${STACK_DIR}/update-qbittorrent.sh"
-  else
-    printf '%s' "${SRC_DIR}/update-qbittorrent.sh"
-  fi
+# mounted_scripts FILE...: the scripts a container will mount, one after the
+# other (the stack's copies once there are some).
+mounted_scripts() {
+  local f
+  for f in "$@"; do
+    if [[ -f "${STACK_DIR}/${f}" ]]; then
+      cat "${STACK_DIR}/${f}"
+    elif [[ -f "${SRC_DIR}/${f}" ]]; then
+      cat "${SRC_DIR}/${f}"
+    fi
+  done
 }
 
 # finalize_rendering FILE: put each service's revision into its REV_LABEL
 # ('@REV@' in the rendering) and note each service's image. The revision is
 # a hash of the service's lines without comments, its x-casaos descriptions
 # and the label itself, so it changes exactly when CasaOS has to recreate
-# the container. Gluetun's also covers update-qbittorrent.sh: Docker keeps
-# the old file mounted until Gluetun is recreated, so a new script must
-# recreate it. The masked copy (--dry-run display) reuses the real revisions.
+# the container. Gluetun's and qBittorrent's also cover the scripts they
+# mount: Docker keeps the old file mounted until the container is recreated,
+# so a new script must recreate it. The masked copy (--dry-run display) reuses the real revisions.
 declare -A REVS=() IMAGE_OF=()
 SERVICE_NAMES=()
 finalize_rendering() {
@@ -1843,7 +1882,8 @@ finalize_rendering() {
   for s in "${SERVICE_NAMES[@]}"; do
     [[ "$MASK" == 1 && -n "${REVS[$s]:-}" ]] && continue
     extra=""
-    [[ "$s" == gluetun ]] && extra=$(sha256_of <"$(port_script)")
+    [[ "$s" == gluetun ]] && extra=$(mounted_scripts update-qbittorrent.sh scripts/notify.sh scripts/notify-vpn.sh | sha256_of)
+    [[ "$s" == qbittorrent ]] && extra=$(mounted_scripts scripts/torrent-finished.sh scripts/notify.sh | sha256_of)
     REVS[$s]=$(printf '%s%s' "${body[$s]}" "$extra" | sha256_of | cut -c1-16)
   done
   (
@@ -1898,6 +1938,11 @@ prepare_folders() {
   done
   # Gluetun runs this as /gluetun/update-qbittorrent.sh, so it must be executable.
   run chmod 755 "${STACK_DIR}/update-qbittorrent.sh"
+  # qBittorrent reads these as PUID, so whatever umask the copy was made
+  # under, they must be readable (NOTIFY_EVENTS=download).
+  for src in torrent-finished.sh notify.sh; do
+    [[ ! -f "${STACK_DIR}/scripts/${src}" && "$DRY_RUN" != 1 ]] || run chmod a+r "${STACK_DIR}/scripts/${src}"
+  done
   fix_ownership
   msg_ok "Folders ready under ${STACK_DIR} and ${E[DOWNLOADS_PATH]}"
 }
@@ -2032,37 +2077,63 @@ stop_for_seeding() {
 # /etc/passwd), and root must never write through it. It also writes the
 # login into qBittorrent 5's [WebUI] section once qBittorrent has moved it
 # there. Secrets stay in .env; nothing is passed on a command line.
+# run_seed_cli LOG ARGS...: the seeding CLI, with its output in LOG. The
+# host's python3 (3.8 or later) needs nothing extra: these seeders only use
+# Python's standard library. Without one, the fallback is a throwaway
+# container with the stack folder read-only and only the configs writable.
+# -I: never import from the current folder.
+run_seed_cli() {
+  local log=$1 c=${E[CONFIG_PATH]}
+  shift
+  if command -v python3 >/dev/null 2>&1 &&
+    python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then
+    msg_info "Seeding the qBittorrent and Jackett configs (host python3)"
+    python3 -I "${STACK_DIR}/scripts/env-editor/seed_configs.py" "$@" >"$log" 2>&1
+  else
+    local mounts=(-v "${STACK_DIR}:${STACK_DIR}:ro" -v "${ENV_FILE}:${ENV_FILE}:ro" -v "${c}:${c}")
+    msg_info "Seeding the qBittorrent and Jackett configs (${SEED_IMAGE%%@*} container)"
+    docker rm -f "${STACK}-seed" >/dev/null 2>&1 || true
+    docker run --rm --name "${STACK}-seed" "${mounts[@]}" --entrypoint python3 "$SEED_IMAGE" \
+      -I "${STACK_DIR}/scripts/env-editor/seed_configs.py" "$@" >"$log" 2>&1
+  fi
+}
+
+# finished_hook_pending: the login needs no seeding, but qBittorrent's
+# "torrent finished" program must be set or removed (NOTIFY_EVENTS=download).
+# Only looks when it can matter: download is listed, or the program is there.
+finished_hook_pending() {
+  local rc=0 log="$TEMP_DIR/hook.log" conf="${E[CONFIG_PATH]}/qbittorrent/qBittorrent/qBittorrent.conf"
+  [[ "${E[NOTIFY_EVENTS],,}" == *download* ]] || grep -q 'torrent-finished\.sh' "$conf" 2>/dev/null || return 1
+  [[ "$DRY_RUN" == 1 ]] && return 1
+  run_seed_cli "$log" --env "$ENV_FILE" --as-user "${E[PUID]}:${E[PGID]}" --only notify --check-finished-hook || rc=$?
+  ((rc == 3)) && return 0
+  if ((rc != 0)); then
+    sed 's/^/         /' "$log" >&2
+    msg_warn "Could not check qBittorrent's \"torrent finished\" setting (see above)."
+  fi
+  return 1
+}
+
 seed_configs() {
-  local log="$TEMP_DIR/seed.log" rc=0 c=${E[CONFIG_PATH]}
-  local args=(--env "$ENV_FILE" --only "$SEEDERS" --as-user "${E[PUID]}:${E[PGID]}" --jackett-port "$JACKETT_INTERNAL_PORT")
+  local log="$TEMP_DIR/seed.log" rc=0 only=$SEEDERS
   if ! seed_needed; then
-    msg_ok "Configs already seeded for this login"
-    return 0
+    if ! finished_hook_pending; then
+      msg_ok "Configs already seeded for this login"
+      return 0
+    fi
+    only=notify
   fi
   if [[ "$DRY_RUN" == 1 ]]; then
     msg_dry "would seed qBittorrent and Jackett with scripts/env-editor/seed_configs.py (as ${E[PUID]}:${E[PGID]})"
     return 0
   fi
   stop_for_seeding
-  # The host's python3 (3.8 or later) needs nothing extra: these seeders
-  # only use Python's standard library. Without one, the fallback is a
-  # throwaway container with the stack folder read-only and only the
-  # configs writable. -I: never import from the current folder.
-  if command -v python3 >/dev/null 2>&1 &&
-    python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then
-    msg_info "Seeding the qBittorrent and Jackett configs (host python3)"
-    python3 -I "${STACK_DIR}/scripts/env-editor/seed_configs.py" "${args[@]}" >"$log" 2>&1 || rc=$?
-  else
-    local mounts=(-v "${STACK_DIR}:${STACK_DIR}:ro" -v "${ENV_FILE}:${ENV_FILE}:ro" -v "${c}:${c}")
-    msg_info "Seeding the qBittorrent and Jackett configs (${SEED_IMAGE%%@*} container)"
-    docker rm -f "${STACK}-seed" >/dev/null 2>&1 || true
-    docker run --rm --name "${STACK}-seed" "${mounts[@]}" --entrypoint python3 "$SEED_IMAGE" \
-      -I "${STACK_DIR}/scripts/env-editor/seed_configs.py" "${args[@]}" >"$log" 2>&1 || rc=$?
-  fi
+  run_seed_cli "$log" --env "$ENV_FILE" --only "$only" --as-user "${E[PUID]}:${E[PGID]}" \
+    --jackett-port "$JACKETT_INTERNAL_PORT" || rc=$?
   sed 's/^/         /' "$log" >&2
   ((rc == 0)) || die "Seeding failed (see above). It needs internet access once, for the Jackett search plugin (raw.githubusercontent.com)."
   fix_ownership
-  state_set seeded "$SEED_KEY"
+  if [[ "$only" == "$SEEDERS" ]]; then state_set seeded "$SEED_KEY"; fi
   msg_ok "Seeded the qBittorrent and Jackett configs"
 }
 

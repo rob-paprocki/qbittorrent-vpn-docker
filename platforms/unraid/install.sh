@@ -196,8 +196,11 @@ Environment variables (all optional; they also pre-fill the questions):
   TS_WIREGUARD_PRIVATE_KEY_FILE, TS_OPENVPN_PASSWORD_FILE,
   TS_QBITTORRENT_PASSWORD_FILE  (first line of the file; chmod 600 it; it is
                                 also FileBrowser's admin password)
-  TS_SCRIPT_NOTIFY_URL_FILE     Discord webhook for port-forward messages
+  TS_SCRIPT_NOTIFY_URL_FILE     Discord webhook for the stack's messages
                                 (same format; default: none)
+  TS_NOTIFY_EVENTS=port      Which messages go to that webhook, comma-separated:
+                             port, download, vpn, service (service sends
+                             nothing here); empty for none.
   TS_SOURCE_DIR=/path        Copy this local checkout instead of downloading.
   TS_REF=main                Branch or tag to download.  TS_REPO_URL  for a fork.
   TS_FORCE=1                 Take over an existing Compose Manager stack named
@@ -1006,6 +1009,9 @@ wizard() {
     notify_url=""
   fi
   set_setting SCRIPT_NOTIFY_URL "$notify_url"
+  # Only when given: an existing .env keeps its value, or stays without one
+  # (compose.yaml reads that as "port").
+  if [[ -n "${TS_NOTIFY_EVENTS+x}" ]]; then set_setting NOTIFY_EVENTS "$TS_NOTIFY_EVENTS"; fi
 
   # Paths, ids, time zone; Watchtower stays off (Compose Manager updates the
   # images, see README).
@@ -1140,6 +1146,11 @@ prepare_folders() {
   done
   # Gluetun runs this as /gluetun/update-qbittorrent.sh, so it must be executable.
   run chmod 755 "${STACK_DIR}/update-qbittorrent.sh"
+  # qBittorrent reads these as PUID, so whatever umask the copy was made
+  # under, they must be readable (NOTIFY_EVENTS=download).
+  for src in torrent-finished.sh notify.sh; do
+    [[ ! -f "${STACK_DIR}/scripts/${src}" && "$DRY_RUN" != 1 ]] || run chmod a+r "${STACK_DIR}/scripts/${src}"
+  done
   fix_ownership
   msg_ok "Folders ready (owned by ${PUID}:${PGID}; FileBrowser's uid ${FILEBROWSER_UID} writes through group ${PGID})"
 }

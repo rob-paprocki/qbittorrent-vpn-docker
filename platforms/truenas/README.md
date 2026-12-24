@@ -51,7 +51,7 @@ If `whiptail` or `dialog` is installed, the installer uses it for the questions.
 | Change ports? | no | The four web UI ports. |
 | qBittorrent username | `admin` | FileBrowser's admin user is always `admin`, with the same password (see [First login](#first-login)). |
 | qBittorrent password | generated | Leave it empty to get a random 24-character password, shown at the end. A password you type needs 6 characters or more and at most 72 bytes, and cannot be `admin`, because it is also FileBrowser's admin password (see [Password limits](#password-limits)). The wizard asks again until it can be used. |
-| Discord webhook | none | For the port-forward notifications of `update-qbittorrent.sh`. |
+| Discord webhook | none | For the stack's messages, such as "port updated". `TS_NOTIFY_EVENTS` picks which ones ([names](../docker/README.md#discord-messages)). |
 | Time zone | TrueNAS's | Not asked; taken from **System > General**. Set `TS_TZ` to override. |
 
 ## What it creates
@@ -64,7 +64,7 @@ If `whiptail` or `dialog` is installed, the installer uses it for the questions.
 | `<pool>/torrent-stack/configs` | Apps | One folder per app: `gluetun`, `qbittorrent`, `jackett`, `flaresolverr`, `filebrowser`. |
 | `<pool>/torrent-stack/downloads` | Apps | Finished downloads, plus `incomplete/` for downloads in progress. |
 
-"Apps" is TrueNAS's own preset for app data. It gives the `apps` user (568) write access. The parent dataset is deliberately Generic. `update-qbittorrent.sh` runs as root inside Gluetun, so the installer makes `source/` root-owned and read-only for everyone else. It also removes any ACL that `source/` inherited.
+"Apps" is TrueNAS's own preset for app data. It gives the `apps` user (568) write access. The parent dataset is deliberately Generic. `update-qbittorrent.sh`, `scripts/notify.sh` and `scripts/notify-vpn.sh` run as root inside Gluetun, so the installer makes `source/` root-owned and read-only for everyone else. It also removes any ACL that `source/` inherited.
 
 **The `source/` folder is replaced on every run**, so the installer is careful about which folder that is:
 
@@ -97,8 +97,9 @@ A downloads dataset you already had keeps its owner and mode. The installer warn
 
 * **The settings are written in place.** TrueNAS keeps only the YAML, not a `.env` file. Values that `compose.yaml` takes from `.env` (`${VPN_PROVIDER}` and so on) appear in the YAML itself. To change a setting, edit the YAML in the web UI or re-run the installer (see [Changing settings later](#changing-settings-later)).
 * **Every `$` is doubled.** A password like `pa$s` appears as `pa$$s`, so Docker Compose doesn't treat `$s` as a variable.
-* **Paths are full dataset paths** (`/mnt/tank/torrent-stack/...`), including `update-qbittorrent.sh`.
+* **Paths are full dataset paths** (`/mnt/tank/torrent-stack/...`), including `update-qbittorrent.sh` and the three scripts from `scripts/` (`notify.sh`, `notify-vpn.sh` and `torrent-finished.sh`).
 * **No Watchtower.** TrueNAS checks app images for updates itself (see [Updating](#updating)).
+* **The Discord webhook is left out of qBittorrent's settings** unless `NOTIFY_EVENTS` lists `download`. Only that message is sent from there.
 * **No `name:` line.** TrueNAS names the project `ix-<app name>` itself.
 * **VPN gating.** While the VPN settings are still the placeholders from `.env.example`, Gluetun, qBittorrent, Jackett and FlareSolverr get `profiles: [vpn-not-configured]`. TrueNAS then starts only FileBrowser.
 
@@ -158,7 +159,7 @@ midclt call -j app.pull_images torrent-stack '{"redeploy": true}'
 
 The stack's own Watchtower is off, because TrueNAS handles image updates.
 
-**The stack itself** (a newer `compose.yaml` or `update-qbittorrent.sh` from this repository):
+**The stack itself** (a newer `compose.yaml`, `update-qbittorrent.sh` or script in `scripts/` from this repository):
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/truenas/install.sh)" install.sh --update
@@ -208,7 +209,7 @@ The file holds your secrets. Delete it after pasting.
 
 1. Create the datasets.
 2. Create the folders the YAML mounts. Make `configs/filebrowser` owned by `1000:PGID` with mode 2770 (`chown 1000:PGID` and `chmod 2770`): FileBrowser runs as uid 1000 and keeps its database there, and in a folder it cannot write to it keeps restarting with "unable to open database file".
-3. Copy `update-qbittorrent.sh` to the `source` path the YAML names. Make it root-owned, mode 755.
+3. Copy `update-qbittorrent.sh`, `scripts/notify.sh`, `scripts/notify-vpn.sh` and `scripts/torrent-finished.sh` to the `source` paths the YAML names. Make them root-owned, mode 755.
 4. Do the first-run steps from [Doing it manually](../docker/README.md#doing-it-manually-without-the-editor) in the Docker guide.
 
 Letting the installer create the app does all of this for you.

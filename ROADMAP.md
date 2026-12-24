@@ -1,21 +1,14 @@
 # Roadmap
 
-What's planned for qbittorrent-vpn-docker. Each planned item links to its GitHub issue, which holds the design and the discussion. Nothing here is promised by a date.
-
-## Planned: Discord notifications
-
-Today the stack posts to Discord only when the VPN's forwarded port changes. These four issues add more, in the order they'd be built:
-
-1. **[#20](https://github.com/rob-paprocki/qbittorrent-vpn-docker/issues/20): a shared notification helper and a `NOTIFY_EVENTS` setting.** The other three depend on it. Everything new stays off until you list it in `NOTIFY_EVENTS`.
-2. **[#21](https://github.com/rob-paprocki/qbittorrent-vpn-docker/issues/21): a message when a download finishes**, with its name, size, category and folder.
-3. **[#23](https://github.com/rob-paprocki/qbittorrent-vpn-docker/issues/23): alerts for native installs.** Native mode has no Dockhand or Watchtower watching it, so this covers a failed or restart-looping service and the result of each update.
-4. **[#22](https://github.com/rob-paprocki/qbittorrent-vpn-docker/issues/22): VPN status**: connected, back after an outage (with how long it lasted), and public IP changes. Nothing that sends through the VPN can report that it's down, so the outage is reported on reconnect. The Docker stack follows Gluetun's development builds while native mode pins a release, and the two need different approaches.
-
-If the stack runs on a [docker-pve](https://github.com/rob-paprocki/docker-pve) VM, Dockhand can send more alerts from outside the VPN, including Gluetun going unhealthy ([docker-pve#16](https://github.com/rob-paprocki/docker-pve/issues/16)).
+What's planned for qbittorrent-vpn-docker. Nothing here is promised by a date.
 
 ## Planned: documentation
 
 The native guide and the six platform guides get the same treatment the README had: shorter, readable on a phone, and with images that follow your light or dark theme.
+
+## Planned in docker-pve
+
+If the stack runs on a [docker-pve](https://github.com/rob-paprocki/docker-pve) VM, Dockhand can watch it from outside the VPN. More alerts from there are planned in that project, including one when Gluetun goes unhealthy.
 
 ## Known problems, not yet filed as issues
 

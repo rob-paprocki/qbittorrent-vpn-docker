@@ -159,8 +159,9 @@ compose_ok() { # yaml-file
 # same_as_compose APP: the services in the app's stored YAML are exactly
 # what `docker compose config` makes of the repository's compose.yaml with
 # the same settings (read back from that YAML), apart from the differences
-# the README lists: no watchtower, update-qbittorrent.sh mounted from the
-# dataset copy. So the installer adds no FileBrowser or port overrides of
+# the README lists: no watchtower, update-qbittorrent.sh and notify.sh
+# mounted from the dataset copy, and no webhook for qBittorrent while
+# NOTIFY_EVENTS does not list download. So the installer adds no FileBrowser or port overrides of
 # its own. Compose runs with an empty environment, so nothing from this
 # shell (TZ, ...) can replace a value from the .env file.
 same_as_compose() {
@@ -183,7 +184,17 @@ app = json.load(open(sys.argv[2]))["services"]
 repo.pop("watchtower", None)
 for services in (repo, app):
     vols = services["gluetun"]["volumes"]
-    services["gluetun"]["volumes"] = [v for v in vols if v.get("target") != "/gluetun/update-qbittorrent.sh"]
+    services["gluetun"]["volumes"] = [v for v in vols if v.get("target") not in
+                                      ("/gluetun/update-qbittorrent.sh", "/gluetun/notify.sh",
+                                       "/gluetun/notify-vpn.sh")]
+    vols = services["qbittorrent"]["volumes"]
+    services["qbittorrent"]["volumes"] = [v for v in vols if v.get("target") not in
+                                          ("/opt/torrent-stack/scripts/torrent-finished.sh",
+                                           "/opt/torrent-stack/scripts/notify.sh")]
+ours, theirs = (s["qbittorrent"]["environment"] for s in (app, repo))
+events = theirs["NOTIFY_EVENTS"].replace(",", " ").lower().split()
+if "download" not in events and ours["SCRIPT_NOTIFY_URL"] == "":
+    theirs["SCRIPT_NOTIFY_URL"] = ""
 diff = sorted(k for k in set(repo) | set(app) if repo.get(k) != app.get(k))
 if diff:
     print("services that differ from compose.yaml:", diff, file=sys.stderr)
@@ -291,6 +302,10 @@ check "no FileBrowser write warning for a downloads dataset the installer made" 
 check "seeded secrets are not world-readable" test "$(mode "$C/qbittorrent/qBittorrent/qBittorrent.conf")" == 600
 check "repository copy is root-owned" test "$(owner /mnt/tank/torrent-stack/source/compose.yaml)" == 0:0
 check "repository copy not writable by group/others" bash -c "[[ -z \$(find /mnt/tank/torrent-stack/source -perm /022 -print -quit) ]]"
+check "scripts/notify.sh mounted from the dataset copy" qtrue \
+  "'/mnt/tank/torrent-stack/source/scripts/notify.sh:/gluetun/notify.sh:ro' in st['apps']['torrent-stack']['config']['services']['gluetun']['volumes']"
+check "the download-message scripts are mounted into qBittorrent from the dataset copy" qtrue \
+  "{'/mnt/tank/torrent-stack/source/scripts/%s:/opt/torrent-stack/scripts/%s:ro' % (n, n) for n in ('torrent-finished.sh', 'notify.sh')} <= set(st['apps']['torrent-stack']['config']['services']['qbittorrent']['volumes'])"
 check "update-qbittorrent.sh is 0755" test "$(mode /mnt/tank/torrent-stack/source/update-qbittorrent.sh)" == 755
 check "setperm stripped ACLs on the copy" qtrue \
   "any(p['method']=='filesystem.setperm' and p['path']=='/mnt/tank/torrent-stack/source' and p['options']['stripacl'] for p in st['perm_calls'])"
@@ -339,6 +354,31 @@ check "says the YAML is up to date" grep -q 'already up to date' "$OUT"
 check "an older install's FileBrowser folder (0755) becomes 2770" test "$(mode "$C/filebrowser")" == 2770
 
 # ---------------------------------------------------------------------------
+echo "C2: download messages set and remove qBittorrent's 'torrent finished' program"
+CURRENT=C2
+QCONF_NOW="$C/qbittorrent/qBittorrent/qBittorrent.conf"
+login_line() { grep 'Password_PBKDF2' "$QCONF_NOW" | sha256sum; }
+LOGIN_BEFORE=$(login_line)
+check "no program while download is not listed" bash -c "! grep -q torrent-finished '$QCONF_NOW'"
+clear_calls
+TS_NOTIFY_EVENTS=port,download run
+if ((RC == 0)); then ok "installer exits 0"; else bad "installer exits 0 (rc=$RC)"; show_logs; fi
+check "the app is stopped, the program written, the app updated" bash -c \
+  "grep -q '\"app.stop\"' '$TN_SHIM_STATE/calls.jsonl' && grep -q 'torrent-finished' '$QCONF_NOW'"
+check "  ... without re-seeding the login" test "$(login_line)" == "$LOGIN_BEFORE"
+check "  ... the settings file stays with the apps' user, not world-readable" test "$(owner "$QCONF_NOW") $(mode "$QCONF_NOW")" == "568:568 600"
+check "  ... and the app is running again" qtrue "st['apps']['torrent-stack']['state']=='RUNNING'"
+clear_calls
+run
+check "run again: nothing to change, the app is not stopped" qtrue \
+  "not ({'app.update','app.stop'} & set(methods))"
+clear_calls
+TS_NOTIFY_EVENTS=port run
+if ((RC == 0)); then ok "installer exits 0"; else bad "installer exits 0 (rc=$RC)"; show_logs; fi
+check "download removed: the program is gone" bash -c "! grep -q torrent-finished '$QCONF_NOW'"
+check "  ... work folder in /dev/shm removed" shm_clean
+
+# ---------------------------------------------------------------------------
 echo "D: an edit made in the web UI's YAML is kept; a hand-added key is reported"
 CURRENT=D
 clear_calls
@@ -359,6 +399,48 @@ check "an unquoted number typed in the UI (PUID: 1000) is read back" qtrue \
 check "the hand-added MY_EXTRA is reported as removed" grep -q 'removed: services.gluetun.environment.MY_EXTRA' "$OUT"
 check "PUID edited in the YAML re-owns the config folders" test "$(owner "$C/jackett")" == 1000:568
 check "every call matches the 25.10 API docs" no_schema_errors
+gluetun_env() { # KEY: its value in the stored YAML ("absent" when missing)
+  q "st['apps']['torrent-stack']['config']['services']['gluetun']['environment'].get('$1', 'absent')"
+}
+check "NOTIFY_EVENTS starts as port" test "$(gluetun_env NOTIFY_EVENTS)" == port
+state_set "e = st['apps']['torrent-stack']['config']['services']['gluetun']['environment']; del e['NOTIFY_EVENTS']; v = st['apps']['torrent-stack']['config']['services']['gluetun']['volumes']; v[:] = [x for x in v if 'notify.sh' not in x]"
+run
+check "an app from before NOTIFY_EVENTS: the update adds port and the notify.sh mount" bash -c \
+  "(( $RC == 0 )) && [[ $(gluetun_env NOTIFY_EVENTS) == port ]]"
+check "  ... from the dataset copy" qtrue \
+  "'/mnt/tank/torrent-stack/source/scripts/notify.sh:/gluetun/notify.sh:ro' in st['apps']['torrent-stack']['config']['services']['gluetun']['volumes']"
+TS_NOTIFY_EVENTS='' run
+check "TS_NOTIFY_EVENTS= (empty) turns all messages off" test "$RC$(gluetun_env NOTIFY_EVENTS)" == 0
+run
+check "  ... and a re-run keeps it that way" test "$RC$(gluetun_env NOTIFY_EVENTS)" == 0
+state_set "st['apps']['torrent-stack']['config']['services']['gluetun']['environment']['NOTIFY_EVENTS'] = 'port,vpn'"
+run
+check "NOTIFY_EVENTS edited in the web UI is kept" test "$RC$(gluetun_env NOTIFY_EVENTS)" == 0port,vpn
+webhooks() { # the services whose environment holds the webhook
+  q "' '.join(sorted(n for n, s in st['apps']['torrent-stack']['config']['services'].items() if 'webhooks/1/test' in str(s.get('environment'))))"
+}
+# umask in a subshell: the installer wants the file 0600.
+(umask 077 && echo 'https://discord.com/api/webhooks/1/test' >"$SECRET_DIR/webhook")
+TS_SCRIPT_NOTIFY_URL_FILE="$SECRET_DIR/webhook" run
+check "a webhook, and no download messages: only Gluetun gets it" test "$RC $(webhooks)" == "0 gluetun"
+check "  ... the drift check agrees" same_as_compose
+TS_NOTIFY_EVENTS=vpn,download run
+check "with download: qBittorrent gets it too" test "$RC $(webhooks)" == "0 gluetun qbittorrent"
+check "  ... the drift check agrees" same_as_compose
+TS_NOTIFY_EVENTS=port run
+check "download removed: only Gluetun has it, and NOTIFY_EVENTS is read back right" test \
+  "$RC $(webhooks) $(gluetun_env NOTIFY_EVENTS)" == "0 gluetun port"
+state_set "for s in ('gluetun', 'qbittorrent'): st['apps']['torrent-stack']['config']['services'][s]['environment']['SCRIPT_NOTIFY_URL'] = ''"
+clear_calls
+echo "# changed by the test" >>/mnt/tank/torrent-stack/source/scripts/notify.sh
+run
+check "a changed notify.sh re-deploys the app" qtrue "'app.update' in methods or 'app.redeploy' in methods"
+clear_calls
+echo "# changed by the test" >>/mnt/tank/torrent-stack/source/scripts/notify-vpn.sh
+run
+check "  ... and so does a changed notify-vpn.sh" qtrue "'app.update' in methods or 'app.redeploy' in methods"
+check "Gluetun runs notify-vpn.sh when the VPN goes up or down" test \
+  "$(gluetun_env VPN_UP_COMMAND) $(gluetun_env VPN_DOWN_COMMAND)" == "/bin/sh /gluetun/notify-vpn.sh up /bin/sh /gluetun/notify-vpn.sh down"
 clear_calls
 TS_PGID=1000 run
 if ((RC == 0)); then ok "TS_PGID=1000 re-run exits 0"; else bad "TS_PGID=1000 re-run exits 0 (rc=$RC)"; show_logs; fi

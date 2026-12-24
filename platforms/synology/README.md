@@ -103,7 +103,7 @@ It leaves the stack alone when you stopped it yourself (Container Manager > Proj
 2. it runs `boot.sh` only if root owns it and neither its group nor anyone else may change it;
 3. otherwise it writes one line to the log (`... is missing, not owned by root, or writable by others; only loaded tun`) and stops.
 
-`boot.sh` in turn only runs `docker compose` when `compose.yaml`, `.env` and `update-qbittorrent.sh` are root-only in the same way. The installer makes the repository's files root-only, and warns (`These files are not root-only`) if something still lets others change them. If you see either message, run `install.sh --update`, and check with `ls -l /volume1/docker/torrent-stack` that the files belong to root.
+`boot.sh` in turn only runs `docker compose` when `compose.yaml`, `.env`, `update-qbittorrent.sh`, `scripts/notify.sh` and `scripts/notify-vpn.sh` are root-only in the same way. The installer makes the repository's files root-only, and warns (`These files are not root-only`) if something still lets others change them. If you see either message, run `install.sh --update`, and check with `ls -l /volume1/docker/torrent-stack` that the files belong to root.
 
 To check it: Control Panel > Task Scheduler should list **Torrent stack boot** (user root, event Boot-up). Select it and click **Run** to try it now, and read `/var/log/torrent-stack-boot.log`. You can also run it yourself: `bash /volume1/docker/torrent-stack/platforms/synology/boot.sh --now` (`--dry-run` only reports).
 
@@ -208,7 +208,7 @@ TS_QBITTORRENT_PASSWORD_FILE=/root/qbit.pw \
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/synology/install.sh)" install.sh --unattended
 ```
 
-All variables are listed by `install.sh --help`: `TS_STACK_DIR`, `TS_DOWNLOADS`, `TS_USER` (or `TS_PUID`), `TS_PGID`, `TS_TZ`, `TS_VPN_PROVIDER`, `TS_VPN_TYPE`, `TS_WIREGUARD_ADDRESSES`, `TS_OPENVPN_USER`, `TS_SERVER_COUNTRIES`, `TS_QBITTORRENT_USER`, the four port variables, the `*_FILE` secrets (`TS_WIREGUARD_PRIVATE_KEY_FILE`, `TS_OPENVPN_PASSWORD_FILE`, `TS_QBITTORRENT_PASSWORD_FILE`, `TS_SCRIPT_NOTIFY_URL_FILE`), `TS_SOURCE_DIR` (install from a local checkout), `TS_REF` (branch or tag) and `TS_REPO_URL` (a fork).
+All variables are listed by `install.sh --help`: `TS_STACK_DIR`, `TS_DOWNLOADS`, `TS_USER` (or `TS_PUID`), `TS_PGID`, `TS_TZ`, `TS_VPN_PROVIDER`, `TS_VPN_TYPE`, `TS_WIREGUARD_ADDRESSES`, `TS_OPENVPN_USER`, `TS_SERVER_COUNTRIES`, `TS_QBITTORRENT_USER`, the four port variables, the `*_FILE` secrets (`TS_WIREGUARD_PRIVATE_KEY_FILE`, `TS_OPENVPN_PASSWORD_FILE`, `TS_QBITTORRENT_PASSWORD_FILE`, `TS_SCRIPT_NOTIFY_URL_FILE`), `TS_NOTIFY_EVENTS`, `TS_SOURCE_DIR` (install from a local checkout), `TS_REF` (branch or tag) and `TS_REPO_URL` (a fork).
 
 ## Troubleshooting
 
@@ -220,7 +220,7 @@ All variables are listed by `install.sh --help`: `TS_STACK_DIR`, `TS_DOWNLOADS`,
 - **"FileBrowser ... cannot change files in"** warning: see [FileBrowser](#filebrowser), "Changing your downloads". It only matters if you want to upload, rename or delete in FileBrowser.
 - **"FileBrowser ... cannot write to its folder"** warning: FileBrowser cannot keep its users and settings. `ls -ld /volume1/docker/torrent-stack/configs/filebrowser` should show `drwxrwsr-x`, your DSM user and `users`; `install.sh --apply` sets that again.
 - **FileBrowser does not take your password**: its user is `admin` (not your qBittorrent user name) and its password is `QBITTORRENT_PASSWORD` from `.env`, also after you changed it in FileBrowser (it is put back at every start). Its log (Container Manager > Container > `torrent-stack-filebrowser-1` > Details > Log) should say `Using admin password from FILEBROWSER_ADMIN_PASSWORD environment variable`.
-- **The boot log says "only loaded tun" or "is not root-only"**: the boot task found `boot.sh`, `compose.yaml`, `.env` or `update-qbittorrent.sh` changeable by someone other than root (or missing), so it did not run them as root. See [the boot task](#the-tun-device-and-the-boot-task); `install.sh --update` puts the files back as root-only.
+- **The boot log says "only loaded tun" or "is not root-only"**: the boot task found `boot.sh`, `compose.yaml`, `.env`, `update-qbittorrent.sh`, `scripts/notify.sh` or `scripts/notify-vpn.sh` changeable by someone other than root (or missing), so it did not run them as root. See [the boot task](#the-tun-device-and-the-boot-task); `install.sh --update` puts the files back as root-only.
 - **"holds another application's compose.yaml"**: the project folder you gave belongs to another Container Manager project. Pick an empty or new folder, or the folder of this stack.
 - **"is an older copy of this repository"**: you cloned the repository there earlier (the main README's way). The installer replaces its repository files with a fresh download and keeps `.env` and `configs/`. If your `.env` keeps the downloads in `./downloads`, move them to a folder outside the project folder first: the installer asks for one.
 - **The web UIs do not open from other computers**, and you use DSM's firewall (Control Panel > Security > Firewall): allow the ports (8090, 9117, 8081 by default) or your LAN.
@@ -237,14 +237,14 @@ All variables are listed by `install.sh --help`: `TS_STACK_DIR`, `TS_DOWNLOADS`,
 - A project folder on an encrypted shared folder that is not mounted at boot leaves the boot task without its script until you unlock it (it still loads `tun`).
 - The web `.env` editor does not run on DSM's built-in Python (see Changing settings).
 - `QBIT_WEBUI_PORT` is the same number on the NAS and inside the stack (qBittorrent's web UI refuses a request for another port), so it cannot be 8000, 8191, 9117 or 9999, which are used inside Gluetun's network. The installer and `--apply` refuse those, and two web UIs on the same port.
-- No Discord webhook is set by default (the `.env.example` placeholder becomes empty). Give one with `TS_SCRIPT_NOTIFY_URL_FILE=/root/webhook.txt` (a `chmod 600` file) or put it in `.env` as `SCRIPT_NOTIFY_URL`.
+- No Discord webhook is set by default (the `.env.example` placeholder becomes empty). Give one with `TS_SCRIPT_NOTIFY_URL_FILE=/root/webhook.txt` (a `chmod 600` file) or put it in `.env` as `SCRIPT_NOTIFY_URL`. `NOTIFY_EVENTS` (`TS_NOTIFY_EVENTS`) picks which messages to send ([names](../docker/README.md#discord-messages)).
 
 ## What was tested, and what was not
 
 Tested (`platforms/synology/tests/run-tests.sh`):
 
 - `bash -n` and `shellcheck -S warning` on `install.sh`, `boot.sh`, the test runner and the shell shims: clean.
-- 330 checks (all passed on the last run) in a throwaway, privileged Debian 13 Incus container shaped like DSM 7.2: `/etc.defaults/VERSION`, the `docker` and `downloads` shared folders, a DSM user (uid 1026, group 100), `/lib/modules/tun.ko`, a `python3` without bcrypt or pip, and shims in DSM's own paths for `synowebapi`, `synopkg`, `docker`/`docker-compose` and `insmod`. The docker shim runs the real docker-compose for every compose call it validates and runs containers as real processes in real network namespaces. The `synowebapi` shim only accepts JSON-encoded parameters and DSM's task-name rules. Covered:
+- 338 checks in a throwaway, privileged Debian 13 Incus container shaped like DSM 7.2: `/etc.defaults/VERSION`, the `docker` and `downloads` shared folders, a DSM user (uid 1026, group 100), `/lib/modules/tun.ko`, a `python3` without bcrypt or pip, and shims in DSM's own paths for `synowebapi`, `synopkg`, `docker`/`docker-compose` and `insmod`. The docker shim runs the real docker-compose for every compose call it validates and runs containers as real processes in real network namespaces. The `synowebapi` shim only accepts JSON-encoded parameters and DSM's task-name rules. Covered:
   - refusals: not DSM, DSM 7.1, Container Manager missing or stopped, Docker down, unknown user, folders outside or at the top of a shared folder, a missing shared folder;
   - folders: a downloads folder inside the project folder, around it, equal to it, the whole `docker` shared folder, or reached through a symlink, are all refused before anything is written; so are folder names with brackets, spaces or `/./`;
   - another application's folder (its own `compose.yaml` and `.env`): install, `--apply` and `--purge` refuse it and leave its files alone;

@@ -15,7 +15,8 @@ It runs with Docker Compose on any Linux host, and one-line installers set it up
 ## Highlights
 
 - **The VPN or nothing.** qBittorrent, Jackett and FlareSolverr share [Gluetun](https://github.com/qdm12/gluetun)'s network and have none of their own. If the VPN drops, they lose their connection instead of falling back to yours.
-- **Torrents keep seeding.** Gluetun hands every new forwarded port to qBittorrent, with an optional Discord message.
+- **Torrents keep seeding.** Gluetun hands every new forwarded port to qBittorrent.
+- **Discord messages, if you want them**, for a new forwarded port, [finished downloads](platforms/docker/README.md#download-messages) and [the VPN coming back](platforms/docker/README.md#vpn-messages). A native install can also report [failed services and updates](native/README.md#service-messages).
 - **A web form instead of config files.** The env-editor writes `.env`, sets qBittorrent's login, connects its search to Jackett, and restarts only what a change affects.
 - **Six one-line installers**, plus plain Docker Compose anywhere else.
 - **Image updates** come from Dockhand, the platform's own updater or the stack's optional Watchtower. Native mode pins every version instead.
@@ -34,7 +35,7 @@ The diagram's Mermaid source is [`docs/images/architecture.mmd`](docs/images/arc
 
 1. Gluetun connects to your VPN provider. qBittorrent, Jackett and FlareSolverr share its network (`network_mode: service:gluetun`), so their traffic goes through the tunnel or nowhere.
 2. Their web UIs are published on the `gluetun` container. The default ports are 8090 for qBittorrent with [VueTorrent](https://github.com/VueTorrent/VueTorrent), 9117 for Jackett and 8191 for FlareSolverr.
-3. When the VPN assigns a forwarded port, Gluetun runs `update-qbittorrent.sh`, which logs in to qBittorrent and sets it as the listening port.
+3. When the VPN assigns a forwarded port, Gluetun runs `update-qbittorrent.sh`, which logs in to qBittorrent and sets it as the listening port. If qBittorrent isn't up yet, the script keeps trying in the background.
 4. qBittorrent searches through Jackett at `127.0.0.1:9117`. Jackett passes sites behind a Cloudflare challenge to FlareSolverr.
 5. FileBrowser (8081) has its own network and shows only the downloads.
 6. The env-editor (9191) runs on the host. It edits `.env` and restarts what a change affects.
@@ -219,7 +220,8 @@ Inside Gluetun's network, Jackett and FlareSolverr always listen on 9117 and 819
 |---|---|
 | `QBITTORRENT_USER` | Placeholder. qBittorrent's web UI user. |
 | <code>QBITTORRENT_<wbr>PASSWORD</code> | Placeholder. Its password, also the FileBrowser password for `admin`. |
-| `SCRIPT_NOTIFY_URL` | Placeholder. A Discord webhook for the port script's messages; empty for none. |
+| `SCRIPT_NOTIFY_URL` | Placeholder. A Discord webhook for the stack's messages; empty for none. |
+| `NOTIFY_EVENTS` | `port`. Which messages to send, comma-separated; empty for none ([details](platforms/docker/README.md#discord-messages)). |
 
 `update-qbittorrent.sh` logs in with `QBITTORRENT_USER` and `QBITTORRENT_PASSWORD`. The password must be 5 to 72 bytes and not `admin`, and with Docker it can't contain `$` ([why](platforms/docker/README.md#filebrowser)).
 
@@ -318,7 +320,7 @@ One person maintains this as a hobby, so a reply can take a few days.
 
 ## Contributing
 
-Pull requests are welcome. Development happens in a separate repository. Planned work is in [ROADMAP.md](ROADMAP.md), with an issue for each item. Changes follow four rules:
+Pull requests are welcome. Development happens in a separate repository. Planned work is in [ROADMAP.md](ROADMAP.md). Changes follow four rules:
 
 - Releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A change that makes an existing install need manual steps is a major version.
 - A change you can see adds a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), in the same pull request.
