@@ -10,6 +10,16 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.2.1] - 2026-12-25
+**Upgrading:** nothing to do in Docker. On a native install (Proxmox VE, Incus), update as usual; that loads the corrected kill switch.
+
+### Fixed
+
+- Native installs (Proxmox VE, Incus): qBittorrent, Jackett and FlareSolverr had no internet when the host has the kernel's WireGuard module, which the Proxmox installer loads. The kill switch dropped their packets after WireGuard had encrypted them, although the VPN showed as healthy. Nothing went around the VPN.
+- Env-editor, Docker: when Apply couldn't start the stack, for example because a registry refused an image, the page still said "Applied". Going back showed "Nothing changed" with no way to try again. It now says that not everything started, and **Apply again** starts whatever isn't running.
+- Env-editor, Docker: the first Apply downloads every image, and the page crashed if that took more than three minutes. The limit is now 30 minutes.
+- Env-editor: the page after Apply shows the real ports instead of names such as `${JACKETT_PORT}`.
+
 ## [4.2.0] - 2026-12-24
 **Upgrading:** nothing to do, and you get the same Discord messages as before. One exception: if a native install sets `SCRIPT_NOTIFY_URL` in both `.env` and `gluetun.local.env`, put the value you want in `.env`, because that one now wins. The next update recreates Gluetun and the apps on its network (native installs restart `torrent-gluetun` and `torrent-qbittorrent` once), so downloads pause for a moment. If you copy the files over by hand, copy the whole repository, because `compose.yaml` now mounts files from `scripts/`.
 

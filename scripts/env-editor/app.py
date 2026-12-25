@@ -182,12 +182,11 @@ def preview():
     if NATIVE:
         services, seeders, remove, all_services = _native_plan(
             services, seeders, all_services, set(changed), submitted)
-        if not changed:
-            # Offer to apply .env again, for example after an Apply that
-            # failed half-way (the values were already saved then).
-            session["pending"] = submitted
-            return render_template("native_unchanged.html")
     session["pending"] = submitted
+    if not changed:
+        # Offer to apply .env again, for example after an Apply that failed
+        # half-way (the values were already saved then).
+        return render_template("unchanged.html", native=NATIVE)
     return render_template(
         "confirm.html",
         changed=changed,
@@ -227,7 +226,9 @@ def apply():
     if NATIVE:
         services = _apply_native(changed_keys, services, seeders, log)
         return render_template("applied.html", log=log, services=services,
-                               native=True)
+                               env=submitted, native=True)
+    if not changed_keys:    # "Apply again": start whatever does not run
+        services = sorted(restart_map.all_services(submitted))
 
     config_root = _config_root(submitted)
 
@@ -235,6 +236,7 @@ def apply():
     api_key = seed_configs.ensure_jackett_api_key(config_root)
     log.append(f"Jackett API key present ({api_key[:4]}…)")
 
+    ok = True
     reseed = "qbit" in seeders or not changed_keys
     # qBittorrent's "torrent finished" program, set only while NOTIFY_EVENTS
     # lists "download".
@@ -249,13 +251,7 @@ def apply():
         # qBittorrent.conf when it stops, so a file seeded while it runs
         # would lose the new login as `up -d` recreates it. Stop it first;
         # `up -d` below starts it again on the seeded file.
-        proc = subprocess.run(
-            ["docker", "compose", "-f", str(COMPOSE_FILE), "stop", "qbittorrent"],
-            cwd=str(REPO), capture_output=True, text=True, timeout=180,
-        )
-        log.append("docker compose stop qbittorrent")
-        if proc.returncode != 0:
-            log.append(f"[exit {proc.returncode}] {proc.stderr.strip()}")
+        ok = _compose(log, "stop", "qbittorrent")
         if "qbittorrent" not in services:
             services = sorted([*services, "qbittorrent"])
         if reseed:
@@ -285,31 +281,35 @@ def apply():
         log.append(_make_filebrowser_dir(fb_dir, submitted))
 
     if services:
-        proc = subprocess.run(
-            ["docker", "compose", "-f", str(COMPOSE_FILE), "up", "-d", *services],
-            cwd=str(REPO), capture_output=True, text=True, timeout=180,
-        )
-        log.append(f"docker compose up -d {' '.join(services)}")
-        if proc.stdout:
-            log.append(proc.stdout.strip())
-        if proc.returncode != 0:
-            log.append(f"[exit {proc.returncode}] {proc.stderr.strip()}")
+        # The first time this downloads every image, which can take a while.
+        ok = _compose(log, "up", "-d", "--quiet-pull", *services, timeout=1800) and ok
 
     if remove:
         # A service whose profile was switched off keeps running until it is
         # removed: `up` never touches it again.
-        proc = subprocess.run(
-            ["docker", "compose", "-f", str(COMPOSE_FILE), "rm", "-s", "-f", *remove],
-            cwd=str(REPO), capture_output=True, text=True, timeout=180,
-        )
-        log.append(f"docker compose rm -s -f {' '.join(remove)}")
-        output = (proc.stdout + proc.stderr).strip()
-        if output:
-            log.append(output)
-        if proc.returncode != 0:
-            log.append(f"[exit {proc.returncode}]")
+        ok = _compose(log, "rm", "-s", "-f", *remove) and ok
 
-    return render_template("applied.html", log=log, services=services)
+    return render_template("applied.html", log=log, services=services,
+                           env=submitted, failed=not ok)
+
+
+def _compose(log: list[str], *args: str, timeout: int = 180) -> bool:
+    """Run docker compose on the stack, add what it said to log; True if it worked."""
+    log.append(f"docker compose {' '.join(args)}")
+    try:
+        proc = subprocess.run(
+            ["docker", "compose", "-f", str(COMPOSE_FILE), *args],
+            cwd=str(REPO), capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        log.append(f"[stopped: not done after {timeout // 60} minutes]")
+        return False
+    output = (proc.stdout + proc.stderr).strip()
+    if output:
+        log.append(output)
+    if proc.returncode != 0:
+        log.append(f"[exit {proc.returncode}]")
+    return proc.returncode == 0
 
 
 @app.route("/indexers")

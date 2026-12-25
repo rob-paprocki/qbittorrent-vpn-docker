@@ -126,7 +126,7 @@ Start the setup editor. Its first run builds a Python venv, then prints a passwo
 ./scripts/setup.sh
 ```
 
-Open `http://<host>:9191` and log in. Fill in your VPN details and a qBittorrent user and password, then press **Preview changes** and **Apply**. The editor writes `.env`, sets qBittorrent's login and its Jackett search, and starts the stack. It refuses a password FileBrowser can't use (see [the FAQ](#troubleshooting-and-faq)).
+Open `http://<host>:9191` and log in. Fill in your VPN details and a qBittorrent user and password, then press **Preview changes** and **Apply**. The editor writes `.env`, sets qBittorrent's login and its Jackett search, and starts the stack. The first Apply downloads every image, so give it a few minutes. It refuses a password FileBrowser can't use (see [the FAQ](#troubleshooting-and-faq)).
 
 > [!WARNING]
 > The editor serves plain HTTP on every interface, and its form holds your VPN key. It runs in the foreground: press Ctrl+C when you're done, and start it again with `./scripts/setup.sh` when you need it. The [Docker guide](platforms/docker/README.md#setup) shows how to keep it on `127.0.0.1` behind an SSH tunnel.

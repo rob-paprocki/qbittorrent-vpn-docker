@@ -229,7 +229,10 @@ table, `inet torrent_killswitch`, that looks only at packets sent by the
    a password, among them the VPN's public IP, the forwarded port, and
    stopping or restarting the VPN);
 2. over the **VPN tunnel**, `tun0` (Gluetun's interface; the installer pins
-   `VPN_INTERFACE=tun0` so the name never changes);
+   `VPN_INTERFACE=tun0` so the name never changes). When the host's kernel
+   does the WireGuard encryption, the encrypted packet leaves in the app's
+   name too, so UDP packets with Gluetun's mark (51820) may pass. The apps
+   can't set that mark: it takes a capability they don't have;
 3. as **replies to LAN devices** that opened a connection to one of the four
    web UI ports (`QBIT_WEBUI_PORT`, `JACKETT_PORT`, `FLARESOLVERR_PORT`,
    `FILEBROWSER_PORT`). "LAN" means the private ranges 10/8, 172.16/12,
@@ -804,6 +807,12 @@ Tested and passed:
   configured system restarted nothing. `update-qbittorrent.sh` run with
   Gluetun's rendered environment set qBittorrent 5.3's listen port.
 - The env-editor's Indexers tab listed Jackett's indexers in native mode.
+
+On 2026-12-24 the Proxmox one-liner ran on Proxmox VE 9.3.1 (kernel 7.0.14),
+whose WireGuard module Gluetun used, with a stand-in for the VPN server. 4.2.0
+left the apps without internet: the kill switch dropped their encrypted
+packets. With the rule for Gluetun's mark they reached the internet through the
+tunnel only, and had none with Gluetun stopped.
 
 Integration round (final code, real Incus Debian 13 containers, through the
 Incus host script with `TS_SOURCE_DIR` and the Proxmox host script with a

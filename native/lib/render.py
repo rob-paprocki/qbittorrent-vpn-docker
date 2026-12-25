@@ -58,6 +58,7 @@ NOTIFY_SPOOL = Path("/var/lib/torrent-stack/notify")   # queued Discord messages
 GLUETUN_LOCAL = ETC / "gluetun.local.env"    # yours: extra Gluetun settings, loaded last
 GATE_FLAG = ETC / "vpn-configured"           # exists = VPN settings filled in
 KILLSWITCH_TABLE = "torrent_killswitch"
+WIREGUARD_MARK = 51820              # Gluetun's fixed mark on encrypted packets
 
 # Services in start order. The first four need the VPN and are gated.
 SERVICES = ["gluetun", "qbittorrent", "jackett", "flaresolverr",
@@ -518,7 +519,8 @@ def killswitch(s: dict) -> str:
 # FileBrowser) may leave only
 #   * over loopback (lo), to reach the other apps and Gluetun's DNS (but
 #     not Gluetun's control and health servers or the env-editor),
-#   * over the VPN tunnel ({VPN_IFACE}),
+#   * over the VPN tunnel ({VPN_IFACE}), also once the kernel's WireGuard has
+#     encrypted it (such a packet still counts as this user's),
 #   * as a reply to a connection a LAN device opened to one of the web UI
 #     ports ({ports}).
 # Everything else from that user is dropped. This does not depend on
@@ -571,6 +573,11 @@ table inet {KILLSWITCH_TABLE} {{
         oifname "lo" tcp dport {{ 8000, 9999, {ENV_EDITOR_PORT} }} counter drop
         oifname "lo" counter accept
         oifname "{VPN_IFACE}" counter accept
+        # The kernel's WireGuard sends each of those on to the VPN server,
+        # encrypted and with Gluetun's mark, but still in the name of the
+        # program it came from. An app can't set a mark itself: that takes
+        # CAP_NET_ADMIN or CAP_NET_RAW.
+        meta mark {WIREGUARD_MARK} meta l4proto udp counter accept
         # Replies to LAN devices using the web UIs, VPN up or down.
         ct direction reply ct original proto-dst @webui_ports ct original ip saddr @lan_v4 counter accept
         ct direction reply ct original proto-dst @webui_ports ct original ip6 saddr @lan_v6 counter accept

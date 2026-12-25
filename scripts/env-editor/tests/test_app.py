@@ -277,7 +277,7 @@ class DockerMode(Base):
         calls = DOCKER_LOG.read_text().splitlines()
         self.assertEqual(len(calls), 2, calls)
         self.assertTrue(calls[0].endswith(" stop qbittorrent"), calls)
-        self.assertEqual(calls[1].split(" up -d ", 1)[1].split(),
+        self.assertEqual(calls[1].split(" up -d --quiet-pull ", 1)[1].split(),
                          ["filebrowser", "gluetun", "qbittorrent"])
         conf = QBIT_CONF.read_text()
         self.assertIn("Username=rob2", conf)
@@ -286,14 +286,39 @@ class DockerMode(Base):
         DOCKER_LOG.write_text("")
         self.apply(form(SERVER_COUNTRIES="Switzerland"))
         self.assertNotIn(" stop ", DOCKER_LOG.read_text())
-        # Apply with nothing changed seeds again, so it starts qBittorrent too.
+        # Apply with nothing changed seeds again and starts everything.
         DOCKER_LOG.write_text("")
-        self.pending(form())
+        page = self.client.post("/preview", data=form(), headers=AUTH)
+        self.assertIn("Apply again", page.get_data(as_text=True))
         page = self.client.post("/apply", headers=AUTH)
         self.assertIn("<h1>Applied</h1>", page.get_data(as_text=True))
-        self.assertEqual(DOCKER_LOG.read_text().splitlines()[1].split(" up -d ", 1)[1].split(),
-                         ["qbittorrent"])
+        self.assertEqual(DOCKER_LOG.read_text().splitlines()[1].split(" up -d --quiet-pull ", 1)[1].split(),
+                         ["filebrowser", "flaresolverr", "gluetun", "jackett", "qbittorrent"])
         self.assertIn("Username=rob2", QBIT_CONF.read_text())
+
+    def test_a_failed_start_is_not_called_applied(self) -> None:
+        real = subprocess.run
+        answers = {
+            "error from registry: slow down": lambda cmd: subprocess.CompletedProcess(cmd, 1, "", "error from registry: slow down"),
+            "not done after 30 minutes": lambda cmd: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1800)),
+        }
+        for country, (needle, answer) in zip(("Sweden", "Iceland"), answers.items()):
+            with self.subTest(needle), mock.patch.object(
+                    editor.subprocess, "run",
+                    side_effect=lambda cmd, **kw: answer(cmd) if "up" in cmd else real(cmd, **kw)):
+                self.client.post("/preview", headers=AUTH, data=form(
+                    QBITTORRENT_USER="rob", QBITTORRENT_PASSWORD="Good-pass-1", SERVER_COUNTRIES=country))
+                applied = self.client.post("/apply", headers=AUTH).get_data(as_text=True)
+                self.assertIn("Saved, but not everything started", applied)
+                self.assertNotIn("<h1>Applied</h1>", applied)
+                self.assertIn(needle, applied)
+        self.assertIn("SERVER_COUNTRIES=Iceland", editor.ENV_PATH.read_text())
+
+    def test_the_next_steps_name_the_real_ports(self) -> None:
+        _, applied = self.apply(form(QBITTORRENT_USER="rob", QBITTORRENT_PASSWORD="Good-pass-1",
+                                     QBIT_WEBUI_PORT="8099"))
+        self.assertIn("http://&lt;host&gt;:8099", applied)
+        self.assertNotIn("${", applied)
 
     def test_apply_creates_the_filebrowser_folder(self) -> None:
         # Docker would create a missing bind-mount source as root, where
@@ -368,7 +393,7 @@ class DockerMode(Base):
                 self.apply(form(**change))
                 self.assertEqual(self.events_in_env(), want)
                 calls = DOCKER_LOG.read_text().splitlines()
-                self.assertEqual(calls[-1].split(" up -d ", 1)[1].split(), netns)
+                self.assertEqual(calls[-1].split(" up -d --quiet-pull ", 1)[1].split(), netns)
         self.apply(form(NOTIFY_EVENTS=[]))
         self.assertEqual(self.ticked(), [])
 
@@ -406,7 +431,7 @@ class DockerMode(Base):
         plan, applied = self.apply(form(QBITTORRENT_PASSWORD="Good-pass-2"))
         self.assertIn("FileBrowser is not seeded", plan)
         self.assertNotIn("Re-seed FileBrowser", plan)
-        self.assertEqual(DOCKER_LOG.read_text().split(" up -d ", 1)[1].split(),
+        self.assertEqual(DOCKER_LOG.read_text().split(" up -d --quiet-pull ", 1)[1].split(),
                          ["filebrowser", "gluetun", "qbittorrent"])
         self.assertFalse(FB_SETTINGS.exists())
 
