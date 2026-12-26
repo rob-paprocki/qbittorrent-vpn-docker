@@ -1,8 +1,8 @@
 # Docker Compose on any Linux host
 
-This guide sets the stack up with plain Docker Compose. You clone this repository, and a small web form, the env-editor, writes `.env`, seeds the apps' first logins and starts the containers. It is the way to go on the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, which also installs [Dockhand](https://dockhand.pro) to manage and update the stacks in `/opt/stacks/` (with Dockge as an option). It works on any other Linux host with Docker too.
+This guide sets the stack up with plain Docker Compose. A one-line installer fetches this repository and opens a small web form, the env-editor, which writes `.env`, seeds the apps' first logins and starts the containers. It is the way to go on the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, which also installs [Dockhand](https://dockhand.pro) to manage and update the stacks in `/opt/stacks/` (with Dockge as an option). It works on any other Linux host with Docker too.
 
-On Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS, a one-line installer does all of this for you: see [Choose your platform](../../README.md#choose-your-platform) in the main README.
+Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS have installers of their own: see [Choose your platform](../../README.md#choose-your-platform) in the main README.
 
 ## Before you start
 
@@ -17,7 +17,38 @@ On Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS, a one-lin
 
 ## Setup
 
-As root:
+As root, in a terminal on the Docker host:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/docker/install.sh)"
+```
+
+The installer:
+
+1. checks what is listed under [Before you start](#before-you-start). If something is missing, it says what to install and stops. It installs no packages itself;
+2. clones the repository into `/opt/stacks/torrent-stack` and creates `configs/filebrowser` and `downloads/incomplete` there. `configs` and `downloads` belong to uid and gid 1000 (`PUID` and `PGID`);
+3. starts the env-editor, which prints a password for the user `admin`, once, and serves its form on port 9191.
+
+It stops without changing anything when the folder holds something else, or when the host already has containers of a `torrent-stack` project from another folder. If the download fails or you stop it, no half-made folder stays behind.
+
+Run the same command again to reopen the editor. It keeps your settings, your login and the version you have: to update, see [Updating](#updating).
+
+These variables go in front of the command, as in `TS_REF=v4.3.0 bash -c "$(curl ...)"`:
+
+| Variable | Default |
+|---|---|
+| `TS_STACK_DIR` | `/opt/stacks/torrent-stack` |
+| `TS_REF` (branch or tag) | `main` |
+| `TS_REPO_URL` (a fork) | this repository |
+| `TS_SOURCE_DIR` (copy a local checkout) | none |
+| `TS_UNATTENDED=1` | off |
+| `ENV_EDITOR_BIND` (editor address) | `0.0.0.0:9191` |
+
+With `TS_UNATTENDED=1`, `--unattended` or no terminal, the installer sets the folder up, doesn't open the editor and prints the command that does. A copy made with `TS_SOURCE_DIR` has no `.git`, so `git pull` can't update it. If you installed a tag with `TS_REF`, run `git checkout main` before `git pull`.
+
+### By hand
+
+The same steps without the installer, as root:
 
 ```bash
 # Pick a stacks dir (the paired docker-pve VM
@@ -46,13 +77,15 @@ chown -R 1000:1000 configs downloads
 ./scripts/setup.sh
 ```
 
+### The env-editor
+
 The editor keeps only a bcrypt hash of its password, in `configs/env-editor/credentials.json`, so note the password when it is printed. If you lose it, see [Lost the env-editor login](#lost-the-env-editor-login).
 
 Open `http://<host>:9191` in a browser (`<host>` is the machine's address) and log in as `admin` with the printed password. Fill in the VPN details, a qBittorrent username and password, and the ports, then press **Preview changes** and **Apply**. The editor writes `.env`, stops qBittorrent and seeds `qBittorrent.conf` (PBKDF2 password, and the Jackett search plugin pointed at `127.0.0.1:9117`, where Jackett listens inside the stack), generates a Jackett API key, creates `<CONFIG_PATH>/filebrowser` if it is missing (mode 2775, group `PGID`, and owner `PUID` when the editor runs as root, so a `CONFIG_PATH` other than `./configs` works too), and brings the stack up.
 
 FileBrowser needs no seeding: `compose.yaml` hands it `QBITTORRENT_PASSWORD`, so its login is user **`admin`** with the qBittorrent password (see [FileBrowser](#filebrowser) below). That is why the editor checks the qBittorrent login on **Preview changes** and again on **Apply**, before it saves anything: it refuses an empty user or password, the `.env.example` placeholders (anyone can look them up), a password FileBrowser cannot use (it must be 5 to 72 bytes and not `admin`), and a password with `$` (see below). When it refuses one, it shows **Not saved** with the reason above the form, which still holds what you entered, and changes nothing.
 
-The editor runs in the foreground: it stops when you press Ctrl+C or close the terminal or SSH session. To change `.env` later, start it again with `./scripts/setup.sh`; the URL and login stay the same. When you save, it works out what changed and recycles only the services that depend on those variables.
+The editor runs in the foreground: it stops when you press Ctrl+C or close the terminal or SSH session. To change `.env` later, run the installer again or `./scripts/setup.sh` in the stack folder; the URL and login stay the same. When you save, it works out what changed and recycles only the services that depend on those variables.
 
 > [!WARNING]
 > The env-editor serves plain HTTP on every interface (`0.0.0.0:9191`), behind a basic-auth login, and the form holds your VPN key and passwords. Stop it when you're done, or keep it on the host itself with `ENV_EDITOR_BIND=127.0.0.1:9191 ./scripts/setup.sh` and reach it through an SSH tunnel (`ssh -L 9191:127.0.0.1:9191 <user>@<host>`, then open `http://localhost:9191`). The web UIs of qBittorrent, Jackett, FlareSolverr and FileBrowser are published on every interface too: if the host is reachable from networks you don't trust, firewall those ports or put a reverse proxy in front.
@@ -69,7 +102,7 @@ With the stack up, the editor's **Indexers** tab lists everything in Jackett's c
 
 ### Deploy on the paired docker-pve VM (Dockhand)
 
-If the host is the Docker VM produced by [docker-pve](https://github.com/rob-paprocki/docker-pve), clone into `/opt/stacks/torrent-stack` as above, then in Dockhand (`http://<host>:3000`) open **Stacks → Adopt** and select `torrent-stack`. Dockhand edits `compose.yaml` and `.env` where they are, so it and the env-editor always work on the same files.
+If the host is the Docker VM produced by [docker-pve](https://github.com/rob-paprocki/docker-pve), run the installer on it as above, then in Dockhand (`http://<host>:3000`) open **Stacks → Adopt** and select `torrent-stack`. Dockhand edits `compose.yaml` and `.env` where they are, so it and the env-editor always work on the same files.
 
 * **`.env` changes:** use the env-editor. It handles the config seeding and only recycles the services a change affects. Deploying from Dockhand runs the same `docker compose` with a compatible Compose version, so it leaves unchanged containers alone.
 * **Image updates:** Dockhand's nightly update covers this stack, so leave this stack's own Watchtower off (see **Image updates** under [Operational notes](#operational-notes)). When Dockhand updates `gluetun`, it recreates qBittorrent, Jackett and FlareSolverr onto the new network namespace itself. The next env-editor or `docker compose up` run recreates those dependents once more to settle Compose's view of them; `gluetun` and the VPN connection are not touched.
@@ -286,3 +319,20 @@ qBittorrent, Jackett and FlareSolverr wait for a healthy Gluetun, so they never 
 The CasaOS installer checks for this itself and leaves the sysctl out on such kernels. The native install needs neither: it only sets the IPv6 sysctl when the kernel has IPv6.
 
 (Checked on a Docker 29.9 / Compose 5.6 host booted with `ipv6.disable=1`, with a small stand-in for Gluetun and one app on its network: the error above, the override letting both start, and `-f compose.yaml` ignoring the override. The real Gluetun image and the boot-option change could not be tried there.)
+
+## What was tested, and what was not
+
+On 2026-12-25 the installer ran in a Debian 13 container on Proxmox VE with Docker 29.10.2 and Compose 5.8.1, started the way the one-liner starts it, but from a local copy of the repository. A stand-in took the VPN provider's place.
+
+* It stopped at the missing `python3-venv` and named the package. With that installed, it opened the editor in 9 seconds.
+* **Apply** started all five apps. qBittorrent got the forwarded port, reached the internet through the VPN, and had no internet once the VPN server was gone.
+* Ctrl+C closed the editor and left the apps running. The same command opened it again with the same login, and changed no setting or container.
+* It refused a second folder while the stack's containers existed, and a second editor while the first was open.
+
+[`tests/run-tests.sh`](tests/run-tests.sh) covers the installer's own steps with stand-ins for Docker and the repository: 83 checks, all passing. It needs root and no network, and also runs on every pull request:
+
+```bash
+bash platforms/docker/tests/run-tests.sh
+```
+
+Not tested: a real VPN provider, arm64, and distributions other than Debian 13 (the tests above also run on GitHub's Ubuntu machines).

@@ -10,7 +10,7 @@ This stack runs qBittorrent and Jackett so that they reach the internet only thr
 
 If you run a home server or NAS and don't want your torrent client to show your own IP address, this stack does what you'd otherwise do by hand: it puts the apps inside a VPN container's network, copies the VPN's forwarded port into qBittorrent every time it changes, and connects qBittorrent's search to Jackett. A small web form, the env-editor, fills in the settings and logins for you.
 
-It runs with Docker Compose on any Linux host, and one-line installers set it up on Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS. It was made for the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, where [Dockhand](https://dockhand.pro) keeps the images up to date.
+One-line installers set it up on any Linux host with Docker, and on Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS. It was made for the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, where [Dockhand](https://dockhand.pro) keeps the images up to date.
 
 ## Highlights
 
@@ -18,7 +18,7 @@ It runs with Docker Compose on any Linux host, and one-line installers set it up
 - **Torrents keep seeding.** Gluetun hands every new forwarded port to qBittorrent.
 - **Discord messages, if you want them**, for a new forwarded port, [finished downloads](platforms/docker/README.md#download-messages) and [the VPN coming back](platforms/docker/README.md#vpn-messages). A native install can also report [failed services and updates](native/README.md#service-messages).
 - **A web form instead of config files.** The env-editor writes `.env`, sets qBittorrent's login, connects its search to Jackett, and restarts only what a change affects.
-- **Six one-line installers**, plus plain Docker Compose anywhere else.
+- **Seven one-line installers**, one of them for any Linux host with Docker.
 - **Image updates** come from Dockhand, the platform's own updater or the stack's optional Watchtower. Native mode pins every version instead.
 - **FileBrowser shows only the downloads**, never `.env` or the app configs.
 
@@ -51,7 +51,11 @@ From your provider you need the WireGuard private key and address, or an OpenVPN
 
 Each installer is one command, run as root on the platform itself (on Incus, a member of the `incus-admin` group will do). Read the platform's guide first: it says what you need, what the script creates, how to update and uninstall, and what was tested.
 
-**Any Linux host with Docker** (Docker): no installer, see [Quick start](#quick-start). [Guide](platforms/docker/README.md)
+**Any Linux host with Docker** (Docker): a Compose stack in `/opt/stacks`, for example on the VM docker-pve creates. [Guide](platforms/docker/README.md)
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/docker/install.sh)"
+```
 
 **Proxmox VE 8 or 9** (native): one LXC container, run in the host's **Shell**. [Guide](platforms/proxmox/README.md)
 
@@ -91,7 +95,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent
 
 The one-liners install from `main`. With no terminal, an installer reads `TS_*` variables instead of asking. `TS_REF=<branch or tag>` installs a version other than `main`, and `TS_SOURCE_DIR=/path/to/checkout` uses a local copy. Options go after the quoted command, as in `bash -c "$(curl ...)" install.sh --help` (`install.sh` is only the name bash gives the script).
 
-On Proxmox VE there are two ways to run it. The Proxmox installer puts the stack in one unprivileged LXC container, without Docker, with the kill switch and pinned versions. Or create a Docker VM with docker-pve and follow the Quick start in it: that suits you if you run other Compose stacks there too, and Dockhand updates the images.
+On Proxmox VE there are two ways to run it. The Proxmox installer puts the stack in one unprivileged LXC container, without Docker, with the kill switch and pinned versions. Or create a Docker VM with docker-pve and run the Docker installer in it: that suits you if you run other Compose stacks there too, and Dockhand updates the images.
 
 ## Quick start
 
@@ -101,35 +105,18 @@ This is the path for any Linux host with Docker, such as the VM docker-pve creat
 
 You need Docker Engine 20.10+ with the Compose plugin, `git`, Python 3.9+ with its `venv` module (`python3-venv` on Debian and Ubuntu), and a root shell. The [Docker guide](platforms/docker/README.md#before-you-start) has the full list.
 
-As root, clone the stack into `/opt/stacks/torrent-stack`:
+As root:
 
 ```bash
-mkdir -p /opt/stacks
-cd /opt/stacks
-git clone \
-  https://github.com/rob-paprocki/qbittorrent-vpn-docker.git \
-  torrent-stack
-cd torrent-stack
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/docker/install.sh)"
 ```
 
-Create the folders the apps write to, owned by uid and gid 1000 (`PUID` and `PGID`):
-
-```bash
-mkdir -p configs/filebrowser
-mkdir -p downloads/incomplete
-chown -R 1000:1000 configs downloads
-```
-
-Start the setup editor. Its first run builds a Python venv, then prints a password for the user `admin`, once. Write it down.
-
-```bash
-./scripts/setup.sh
-```
+It puts the stack in `/opt/stacks/torrent-stack` and starts the setup editor, which prints a password for the user `admin`, once. Write it down. If something is missing on the host, the installer says what to install and stops. To do the same steps by hand, see [the Docker guide](platforms/docker/README.md#by-hand).
 
 Open `http://<host>:9191` and log in. Fill in your VPN details and a qBittorrent user and password, then press **Preview changes** and **Apply**. The editor writes `.env`, sets qBittorrent's login and its Jackett search, and starts the stack. The first Apply downloads every image, so give it a few minutes. It refuses a password FileBrowser can't use (see [the FAQ](#troubleshooting-and-faq)).
 
 > [!WARNING]
-> The editor serves plain HTTP on every interface, and its form holds your VPN key. It runs in the foreground: press Ctrl+C when you're done, and start it again with `./scripts/setup.sh` when you need it. The [Docker guide](platforms/docker/README.md#setup) shows how to keep it on `127.0.0.1` behind an SSH tunnel.
+> The editor serves plain HTTP on every interface, and its form holds your VPN key. It runs in the foreground: press Ctrl+C when you're done, and run the same command again when you need it. The [Docker guide](platforms/docker/README.md#setup) shows how to keep it on `127.0.0.1` behind an SSH tunnel.
 
 The full walkthrough, adding indexers, and setting it up without the editor are in the [Docker guide](platforms/docker/README.md#setup).
 

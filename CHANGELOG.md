@@ -10,6 +10,13 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-26
+**Upgrading:** nothing to do.
+
+### Added
+
+- A one-line installer for any Linux host with Docker, such as the VM docker-pve creates. It checks the host, puts the stack in `/opt/stacks/torrent-stack` and opens the settings editor. Run the same command again to reopen the editor; it leaves an installed stack as it is and doesn't update it. Setting the stack up by hand still works.
+
 ## [4.2.1] - 2026-12-25
 **Upgrading:** nothing to do in Docker. On a native install (Proxmox VE, Incus), update as usual; that loads the corrected kill switch.
 

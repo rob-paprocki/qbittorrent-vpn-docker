@@ -15,7 +15,7 @@ This document is the contract every installer in `platforms/` and `native/` is b
 | Style | Platforms | What runs |
 |---|---|---|
 | **Native system container** | Proxmox VE (LXC), Incus (system container) | One Debian 13 container. Gluetun, qBittorrent, Jackett, FlareSolverr, FileBrowser and the env-editor run as systemd services in that one container, so they share its single network namespace, the native equivalent of `network_mode: service:gluetun`. |
-| **Docker Compose** | TrueNAS (custom app), Unraid (Compose Manager Plus), Synology DSM (Container Manager), CasaOS / ZimaOS (dashboard app) | The repository's `compose.yaml` (Unraid, Synology) or a platform rendering of it (TrueNAS, CasaOS), registered through the platform's own app or compose mechanism. |
+| **Docker Compose** | Any Linux host with Docker (plain Compose), TrueNAS (custom app), Unraid (Compose Manager Plus), Synology DSM (Container Manager), CasaOS / ZimaOS (dashboard app) | The repository's `compose.yaml` (plain Docker, Unraid, Synology) or a platform rendering of it (TrueNAS, CasaOS), registered through the platform's own app or compose mechanism where it has one. |
 
 ## Repository layout and ownership
 
@@ -35,6 +35,7 @@ Parallel work must stay inside its own paths. Changes needed outside your paths 
 | `platforms/unraid/` | Unraid | |
 | `platforms/synology/` | Synology DSM | `install.sh` plus `boot.sh` (the boot task's script). |
 | `platforms/casaos/` | CasaOS / ZimaOS | |
+| `platforms/docker/` | Docker | Prepares the folder and starts `scripts/setup.sh`; the env-editor is its wizard. |
 | `compose.yaml`, `.env.example`, `README.md`, `UPSTREAMS.md`, `platforms/DESIGN.md`, `.github/` | integration (maintainer) | Do not edit in parallel work. |
 
 Each `platforms/<p>/` contains `install.sh` (the one-liner target), `README.md` (prerequisites, one-liner, what it creates, how to update, how to uninstall, limitations, and what was tested vs not, with references) and `tests/` (at least `run-tests.sh`).
@@ -70,6 +71,7 @@ The options differ between installers (see [Known follow-ups](#known-follow-ups)
 | Unraid | `--update` | `--uninstall [--purge]` | `--dry-run` | `--unattended` (also `--yes`) | `--apply` |
 | Synology | `--update` | `--uninstall [--purge]` | `--dry-run` | `--unattended` (also `--yes`) | `--apply`; `boot.sh [--now] [--dry-run] [--tun-only]` |
 | CasaOS | `--update` | `--uninstall [--purge]` | `--dry-run` | `--unattended` (also `--yes`) | `--apply`, `--print-yaml`, `--no-register` |
+| Docker | none (`git pull`, see its guide) | none (`docker compose down`) | none | (no `-y`) | `--unattended`; run again, it only opens the env-editor |
 
 All of them take `-h`/`--help`. The Docker-style installers' `--purge` never deletes downloads; `native/install.sh uninstall --purge` deletes only what is inside `/opt/torrent-stack` (downloads kept there included, a downloads folder mounted from elsewhere never).
 
@@ -222,7 +224,7 @@ The same placeholder rule as natively (WireGuard key and addresses, or OpenVPN u
 
 | Platform | While the VPN settings are placeholders |
 |---|---|
-| plain `docker compose` | No gating by an installer. Gluetun exits or keeps failing its health check, and qBittorrent, Jackett and FlareSolverr wait for `service_healthy`, so they never start; FileBrowser runs. |
+| plain Docker | The installer starts nothing but the env-editor, whose **Apply** starts the stack. No other gating. Gluetun exits or keeps failing its health check, and qBittorrent, Jackett and FlareSolverr wait for `service_healthy`, so they never start; FileBrowser runs. |
 | TrueNAS | The app is created, but `gluetun`, `qbittorrent`, `jackett` and `flaresolverr` get `profiles: [vpn-not-configured]`, so TrueNAS starts only FileBrowser. (A first start that fails would make TrueNAS delete the app.) Filling in the settings with the installer, or deleting those `profiles:` entries in the app's YAML, starts the rest. |
 | Unraid | The stack is registered with Compose Manager with autostart off and is not started. `--apply` refuses placeholder keys. |
 | Synology | The Container Manager project and the boot task are created, the stack is not started, and the boot task leaves it alone. `--apply` refuses placeholder VPN keys and a placeholder qBittorrent login. |
@@ -258,7 +260,7 @@ The same placeholder rule as natively (WireGuard key and addresses, or OpenVPN u
 
 ## Known follow-ups
 
-1. **A shared helper library.** The same helpers are copied across installers: `msg_info`/`msg_ok`/`msg_warn`/`msg_error`/`die`, `header_info`, `on_exit`/`on_error` (all six, and partly `native/install.sh`); `env_get`, `placeholder`, `env_quote`, `render_env`, `write_env`, `read_secret_file`, `random_password`, `print_env_masked`, `is_secret_key`, `version_ge`, `host_ip`, `prepare_source`/`install_source`, `stop_for_seeding` and `seed_configs` (Unraid, Synology, CasaOS); `guest`/`guest_bash`, the guest hand-off snippet, the creds display and the validators (Proxmox, Incus); `SEED_IMAGE` (three copies). They drift: `check-env-parsing.sh` exists only because `env_get` did. Moving them to one library needs an answer for the one-liner, which runs a single file from `curl`: fetch the library from the same `TS_REF` and check it, or download the repository first and re-exec from it, as several installers already do for `--update`.
+1. **A shared helper library.** The same helpers are copied across installers: `msg_info`/`msg_ok`/`msg_warn`/`msg_error`/`die`, `header_info`, `on_exit`/`on_error` (six of the seven; the Docker one has only the `msg_*` helpers, `die` and `on_exit`; and partly `native/install.sh`); `env_get`, `placeholder`, `env_quote`, `render_env`, `write_env`, `read_secret_file`, `random_password`, `print_env_masked`, `is_secret_key`, `version_ge`, `host_ip`, `prepare_source`/`install_source`, `stop_for_seeding` and `seed_configs` (Unraid, Synology, CasaOS); `guest`/`guest_bash`, the guest hand-off snippet, the creds display and the validators (Proxmox, Incus); `SEED_IMAGE` (three copies). They drift: `check-env-parsing.sh` exists only because `env_get` did. Moving them to one library needs an answer for the one-liner, which runs a single file from `curl`: fetch the library from the same `TS_REF` and check it, or download the repository first and re-exec from it, as several installers already do for `--update`.
 2. **One CLI vocabulary.** Today `-y` means "unattended" on Proxmox, Unraid, Synology and CasaOS, "yes to the uninstall question" on Incus, and does not exist on TrueNAS; Proxmox and Incus have no `--dry-run`; Proxmox has no `--uninstall` (see [the table above](#command-line-options-as-built)). Target for every installer: `-y`/`--yes` (no questions: defaults and `TS_*`), `--dry-run` (print what would be sent, change nothing, secrets masked), `--update`, `--uninstall [--purge]`, keeping platform extras such as `--resume`, `--apply` and `--sync-ports`.
 3. **A tested answer on Watchtower with `network_mode: service:gluetun`.** Watchtower's documentation says a container on `network_mode: service:<other>` is treated as an implicit link: on an update of the other container it stops the dependents first and starts them after it ([containrrr docs](https://containrrr.dev/watchtower/linked-containers/)); the nicholas-fedor fork's release notes mention Compose `depends_on` support and restart-order fixes. None of that was tested here (the test machine has no Docker bridge networking). The docs therefore prefer Dockhand or the platform updaters, offer Watchtower only for hosts with no other updater, and the Synology README warns that it may update Gluetun alone. Needed: a test on a normal Docker host with the `watchtower` profile on, a local registry serving a newer `gluetun` tag, `--run-once`, then a check that qBittorrent, Jackett and FlareSolverr were recreated into the new Gluetun network and answer on their ports.
 4. **The plain Docker layout and `git pull`.** With `CONFIG_PATH=./configs`, the live `qBittorrent.conf` and `ServerConfig.json` are files git tracks, so a `git pull` stops once a commit changes either seed. Native `self-update` and Unraid's `appdata/` layout avoid this; the main README's setup does not yet.

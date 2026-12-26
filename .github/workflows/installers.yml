@@ -5,10 +5,10 @@ name: installers
 # VPN. Nothing is installed system-wide: the only downloads are PyYAML, into
 # a venv in $RUNNER_TEMP (a scratch folder the runner deletes after the
 # job), and the two container images the Discord helper runs in, and the scripts only write there, in the checkout and in temporary
-# folders they delete again. No step needs sudo.
+# folders they delete again. Only the Docker installer's tests use sudo.
 #
-# Not run here: the full test suites (platforms/*/tests/run-tests.sh) and
-# the end-to-end tests. They need root, private mount namespaces, Incus or
+# Not run here: the other platforms' full test suites
+# (platforms/*/tests/run-tests.sh) and the end-to-end tests. They need root, private mount namespaces, Incus or
 # a real platform; each platform's README says how to run them.
 #
 # To run a step on your own machine: it is plain bash. Run it from the
@@ -189,6 +189,20 @@ jobs:
           "$py" -I platforms/casaos/tests/lib/casaos_schema.py "$RUNNER_TEMP/casaos/casaos-app.yml"
           echo "CasaOS/AppStore schema checks passed."
           bash tests/check-notify-render.sh "$RUNNER_TEMP/casaos/casaos-app.yml" "$stack"
+
+  docker-installer:
+    name: Docker installer (platforms/docker/tests/run-tests.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: platforms/docker/tests/run-tests.sh
+        run: |
+          # Root, because the installer gives folders to uid 1000 and the
+          # tests use a private mount namespace. Docker, the repository and
+          # the tun device are stand-ins; nothing is downloaded.
+          sudo bash platforms/docker/tests/run-tests.sh
 
   native-env-parsing:
     name: .env parsing and seeding CLI (native/tests/check-env-parsing.sh)

@@ -187,7 +187,7 @@ A host-side Python app, not a container, so no image to pin. Dependencies instal
 
 ### Diagram tools (`docs/images/`)
 
-- **Pinned at:** `docs/images/package.json` and `package-lock.json`: `@mermaid-js/mermaid-cli` 12.2.0, `mermaid` 12.3.0 (an npm `overrides` entry) and `puppeteer` 25.18.1.
+- **Pinned at:** `docs/images/package.json` and `package-lock.json`: `@mermaid-js/mermaid-cli` 12.2.0, `mermaid` 12.3.0 (an npm `overrides` entry) and `puppeteer` 25.19.0.
 - **Used for:** rendering the README diagram with `docs/images/render.sh`. Nothing here runs in the stack or in an installer.
 - **Breaking signals:** a Mermaid release that changes layout, the `classic` look or label wrapping shows up as different SVGs after a re-render; `postprocess.py` refuses to build the theme-aware SVG if the light and dark renders stop matching outside their stylesheet.
 - **Bump by hand:** change the versions in `docs/images/package.json`, run `npm install --package-lock-only` in `docs/images/` to refresh the lock file, run `docs/images/render.sh`, and check every diagram again at phone width in both themes. Dependabot (`npm` ecosystem) opens the same bump; do it by hand only when you need it sooner.
