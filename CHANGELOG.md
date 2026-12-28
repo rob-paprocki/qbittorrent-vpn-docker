@@ -10,6 +10,13 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.3.1] - 2026-12-28
+**Upgrading:** nothing to do.
+
+### Changed
+
+- README and Docker guide: a VM built with docker-pve 4.5.0 or later lists the stack in Dockhand by itself, so **Stacks → Adopt** is only for older VMs.
+
 ## [4.3.0] - 2026-12-26
 **Upgrading:** nothing to do.
 

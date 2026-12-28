@@ -102,7 +102,7 @@ With the stack up, the editor's **Indexers** tab lists everything in Jackett's c
 
 ### Deploy on the paired docker-pve VM (Dockhand)
 
-If the host is the Docker VM produced by [docker-pve](https://github.com/rob-paprocki/docker-pve), run the installer on it as above, then in Dockhand (`http://<host>:3000`) open **Stacks → Adopt** and select `torrent-stack`. Dockhand edits `compose.yaml` and `.env` where they are, so it and the env-editor always work on the same files.
+If the host is the Docker VM produced by [docker-pve](https://github.com/rob-paprocki/docker-pve), run the installer on it as above. Dockhand (`http://<host>:3000`) then lists `torrent-stack` by itself within half a minute. On a VM built with docker-pve 4.4.2 or earlier, or if you turned automatic adoption off, open **Stacks → Adopt** there and select it. Dockhand edits `compose.yaml` and `.env` where they are, so it and the env-editor always work on the same files.
 
 * **`.env` changes:** use the env-editor. It handles the config seeding and only recycles the services a change affects. Deploying from Dockhand runs the same `docker compose` with a compatible Compose version, so it leaves unchanged containers alone.
 * **Image updates:** Dockhand's nightly update covers this stack, so leave this stack's own Watchtower off (see **Image updates** under [Operational notes](#operational-notes)). When Dockhand updates `gluetun`, it recreates qBittorrent, Jackett and FlareSolverr onto the new network namespace itself. The next env-editor or `docker compose up` run recreates those dependents once more to settle Compose's view of them; `gluetun` and the VPN connection are not touched.

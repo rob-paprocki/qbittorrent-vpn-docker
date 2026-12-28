@@ -122,7 +122,7 @@ The full walkthrough, adding indexers, and setting it up without the editor are 
 
 ### Deploy on the paired docker-pve VM (Dockhand)
 
-On the VM that docker-pve creates, do the [Setup](#setup) above as root. Then open Dockhand at `http://<vm>:3000`, choose **Stacks → Adopt** and select `torrent-stack`. Keep using the env-editor for `.env` changes. If you also run Dockge, use it only for logs and files. The [Docker guide](platforms/docker/README.md#deploy-on-the-paired-docker-pve-vm-dockhand) explains both.
+On the VM that docker-pve creates, do the [Setup](#setup) above as root. Dockhand, at `http://<vm>:3000`, lists `torrent-stack` by itself within half a minute. On a VM built with docker-pve 4.4.2 or earlier, or if you turned automatic adoption off, choose **Stacks → Adopt** there and select it. Keep using the env-editor for `.env` changes. If you also run Dockge, use it only for logs and files. The [Docker guide](platforms/docker/README.md#deploy-on-the-paired-docker-pve-vm-dockhand) explains both.
 
 ## Check that it works
 
