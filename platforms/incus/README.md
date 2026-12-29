@@ -197,7 +197,7 @@ On the Incus host, only when needed: the downloads folder's owner, and `root:PUI
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/incus/install.sh)" install.sh --update torrent-stack
 ```
 
-This starts the container if it is stopped and runs `native/install.sh self-update` in it, the same command you can run yourself inside the container (`incus exec torrent-stack -- bash /opt/torrent-stack/native/install.sh self-update`) and the same one the Proxmox installer uses. `self-update`:
+This starts the container if it is stopped and runs `native/install.sh self-update` in it, the same command you can run yourself inside the container (type `update` there, or `incus exec torrent-stack -- update` on the host) and the same one the Proxmox installer uses. `self-update`:
 
 1. gets the new version of `/opt/torrent-stack` from git (with `TS_SOURCE_DIR`, the script copies that folder in first instead); with `TS_REF=<branch or tag>` it switches to that one;
 2. upgrades the container's Debian packages (`apt full-upgrade`, keeping config files you changed);

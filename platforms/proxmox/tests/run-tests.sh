@@ -882,6 +882,7 @@ incus_tests_1() {
   check "summary repeats the login from the guest's creds file" contains "$OUT" "saved in /root/torrent-stack.creds in the container"
   check "summary shows that login" contains "$OUT" "user: admin   password: StubPassw0rd-xyz"
   check "description set" grep -q "^#<div align='center'>" "/etc/pve/lxc/$id.conf"
+  check "description names the update command" grep -q "<code>update</code>" "/etc/pve/lxc/$id.conf"
   check "no install log kept on success" test ! -e "/root/torrent-stack-$id-install.log"
 
   scenario "I1b host-side --update"

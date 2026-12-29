@@ -16,7 +16,7 @@
 #   gives the script; the arguments follow it):
 #     bash -c "$(curl -fsSL .../platforms/proxmox/install.sh)" install.sh --update 105
 #   Update from inside the container:
-#     bash /opt/torrent-stack/platforms/proxmox/install.sh --update
+#     update
 #
 # Run with --help for every option and environment variable.
 #
@@ -1347,7 +1347,7 @@ set_description() {
   local d
   d="<div align='center'><h3>qbittorrent-vpn-docker</h3>"
   d+="<p>env-editor: <a href='http://${CT_IP}:${ENV_EDITOR_PORT}' target='_blank'>http://${CT_IP}:${ENV_EDITOR_PORT}</a></p>"
-  d+="<p>Update: <code>bash ${GUEST_DIR}/native/install.sh self-update</code> inside the container</p></div>"
+  d+="<p>Update: <code>pct exec ${CTID} -- update</code> in the Proxmox shell, or <code>update</code> inside the container</p></div>"
   pct set "$CTID" --description "$d" >/dev/null 2>&1 || true
 }
 
@@ -1412,7 +1412,7 @@ finish() {
   echo
   echo "  Next: open the env-editor, enter your VPN provider details, then Preview and Apply."
   echo "  The VPN apps start once real VPN settings are saved."
-  echo "  Update later (on this host): bash -c \"\$(curl -fsSL ${RAW_URL})\" install.sh --update ${CTID}"
+  echo "  Update later (on this host): pct exec ${CTID} -- update"
   echo "  Remove:                      pct stop ${CTID}; pct destroy ${CTID} --purge 1"
   echo
 }

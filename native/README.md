@@ -20,7 +20,7 @@ Run these as root inside the container.
 | Command | What it does |
 |---|---|
 | `install` | Sets everything up. Safe to run again: it repairs and does nothing that is already done. |
-| `self-update [--ref REF]` | **The way to update.** Gets the new version of this repository from git (keeping your live app configs, see [Updating](#updating)), upgrades the container's Debian packages, then runs `update`. `--ref` switches to another branch or tag; `--no-os-upgrade` skips the Debian packages. The Proxmox and Incus host scripts' `--update` runs exactly this. |
+| `self-update [--ref REF]` | **The way to update**, or just type `update` in the terminal. Gets the new version of this repository from git (keeping your live app configs, see [Updating](#updating)), upgrades the container's Debian packages, then runs `update`. `--ref` switches to another branch or tag; `--no-os-upgrade` skips the Debian packages. The Proxmox and Incus host scripts' `--update` runs exactly this. |
 | `update` | Installs only the components whose pin in `native/versions.env` changed, and restarts only those (`self-update` runs it for you). |
 | `apply [service...]` | Re-renders every config file from `.env` and restarts the named services (all of them if you name none). The env-editor runs this when you press **Apply**. Extra options: `--seed=qbit` re-seeds qBittorrent's login, `--no-restart` only re-renders. |
 | `status` | One line per service: running or not, and the installed version. |
@@ -105,12 +105,17 @@ on your LAN while the kill switch keeps them offline.
 
 ## Updating
 
+In the container's terminal:
+
 ```bash
-bash /opt/torrent-stack/native/install.sh self-update
+update
 ```
 
-(or the host script's `--update`, which runs the same command). It does three
-things, in this order:
+This is short for `bash /opt/torrent-stack/native/install.sh self-update`, which
+the host script's `--update` runs too. Options work the same way, for example
+`update --no-os-upgrade`. The installer writes the command to
+`/usr/bin/update`; if you already have a file there, it leaves yours alone
+and says so. An update does three things, in this order:
 
 1. **The new repository version.** Don't use a plain `git pull` here: the
    repository tracks two starting configs (`configs/qbittorrent/qBittorrent/qBittorrent.conf`
@@ -127,14 +132,14 @@ things, in this order:
    first). The checkout follows its upstream branch exactly, so don't commit
    in it.
 2. **Debian packages**: `apt-get full-upgrade`, keeping config files you changed.
-3. **`update`** (below), run from the new version of this script.
+3. **`install.sh update`** (below), run from the new version of this script.
 
 While Gluetun runs and the VPN is not connected, the container has no
 internet at all (even for root), so `self-update` stops with that message:
 `systemctl stop torrent-gluetun`, run it, then `systemctl start torrent-gluetun`.
 The kill switch keeps the apps offline meanwhile.
 
-## How `update` works
+## How `install.sh update` works
 
 Versions are pinned in `native/versions.env`, one line per component:
 
@@ -175,7 +180,7 @@ To update a component:
    with a clear message if FlareSolverr's own pins are missing from
    `flaresolverr.txt`, or if `byparr.txt` names another `uv.lock` than
    Byparr's, so a forgotten lock file cannot slip through.
-3. Commit, then in the container: `bash /opt/torrent-stack/native/install.sh self-update`.
+3. Commit, then in the container: `update`.
 
 `update` compares each pin (and each lock file) with what is recorded in
 `/var/lib/torrent-stack/components/`. A changed component is downloaded or

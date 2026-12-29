@@ -10,6 +10,13 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-29
+**Upgrading:** Docker installs have nothing to do. On Proxmox VE and Incus, run `bash /opt/torrent-stack/native/install.sh self-update` in the container once more; after that, `update` is enough.
+
+### Added
+
+- Native installs (Proxmox VE, Incus): type `update` in the container's terminal to update everything, or `pct exec <ID> -- update` on the Proxmox host. It runs `native/install.sh self-update` and takes the same options, such as `update --no-os-upgrade`.
+
 ## [4.4.0] - 2026-12-29
 **Upgrading:** stop the env-editor, run `git pull` in the stack folder and start the editor again. You keep FlareSolverr until you switch: open the editor, set **Solver** to Byparr and press **Apply**. The first switch downloads about 2 GB. Native installs: update as usual, then switch in the same menu. The update downloads Byparr and takes about 2 GB of the container's disk.
 

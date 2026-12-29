@@ -27,6 +27,10 @@
 #    any more: the CLI refuses --only filebrowser, writes nothing for it,
 #    and a password change still recreates FileBrowser. (The env-editor app
 #    itself, which needs Flask, is tested by scripts/env-editor/tests/.)
+# 4. SOLVER_IMAGE in a native install: which solver each value means, other
+#    images are refused, and Byparr's lock file is complete.
+# 5. The `update` command native/install.sh writes: it runs self-update with
+#    its options, a second run renews it, and someone else's file stays.
 #
 # Copyright (c) 2025-2026 Rob Paprocki
 # License: MIT (see LICENSE in the repository root)
@@ -332,6 +336,39 @@ PY
 else
   bad "Cloudflare solver checks:"
   printf '        %s\n' "$out"
+fi
+
+# --- 5. The `update` command ------------------------------------------------
+echo "== the update command of a native install"
+if out=$(
+  set +e
+  bad_step() { echo "$1"; exit 1; }
+  mkdir -p "$WORK/a stack/native" "$WORK/bin"
+  cp "$REPO/native/install.sh" "$WORK/a stack/native/"
+  # shellcheck source=/dev/null
+  . "$WORK/a stack/native/install.sh"
+  trap - ERR
+  UPDATE_CMD="$WORK/bin/update"
+  write_update_command
+  printf 'printf "[%%s]" "$@"\n' >"$TS_ROOT/native/install.sh"
+  got=$("$UPDATE_CMD" --ref "v1 x")
+  [[ "$got" == "[self-update][--ref][v1 x]" ]] || bad_step "it ran: $got"
+  update_command_is_ours || bad_step "its own file is not recognised"
+  echo "exit 9" >>"$UPDATE_CMD"
+  write_update_command
+  ! grep -q "exit 9" "$UPDATE_CMD" || bad_step "a second run did not renew it"
+  echo "mine" >"$UPDATE_CMD"
+  write_update_command 2>"$WORK/warn"
+  [[ "$(cat "$UPDATE_CMD")" == mine ]] || bad_step "it replaced someone else's file"
+  grep -q "left alone" "$WORK/warn" || bad_step "no warning about someone else's file"
+  rm "$UPDATE_CMD"; ln -s /nonexistent "$UPDATE_CMD"
+  write_update_command 2>/dev/null
+  [[ -L "$UPDATE_CMD" ]] || bad_step "it replaced someone else's link"
+  exit 0
+) 2>&1; then
+  ok "it runs self-update with its options, renews itself, and leaves someone else's file alone"
+else
+  bad "the update command: $out"
 fi
 
 echo

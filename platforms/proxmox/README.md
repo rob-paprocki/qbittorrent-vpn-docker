@@ -109,13 +109,17 @@ From the Proxmox host. The word `install.sh` is just the name bash gives the scr
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/proxmox/install.sh)" install.sh --update 105
 ```
 
-Leave out the ID if only one container has the `torrent-stack` tag. The update starts the container if it's stopped and runs `native/install.sh self-update` in it, then prints the status of each service. `self-update` is the same on Proxmox and Incus, and you can run it yourself inside the container (`pct enter 105`, or SSH):
+Leave out the ID if only one container has the `torrent-stack` tag. The update starts the container if it's stopped and runs `native/install.sh self-update` in it, then prints the status of each service. `self-update` is the same on Proxmox and Incus, and there's a short command for it. In the Proxmox host's shell:
 
 ```bash
-bash /opt/torrent-stack/native/install.sh self-update
+pct exec 105 -- update
 ```
 
-(`bash /opt/torrent-stack/platforms/proxmox/install.sh --update` inside the container does the same.) It:
+Inside the container (`pct enter 105`, or SSH) it's just `update`. The container's **Console** in Proxmox works too, but only if you gave root a password.
+
+Installed before 4.5.0? Run `bash /opt/torrent-stack/native/install.sh self-update` inside the container once; that adds the `update` command.
+
+An update:
 
 1. gets the new version of `/opt/torrent-stack` from git;
 2. upgrades the container's Debian packages (`apt full-upgrade`, keeping config files you changed);

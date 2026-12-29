@@ -11,7 +11,8 @@
 #   install                 set everything up (safe to re-run)
 #   update                  install components whose pin in versions.env changed
 #   self-update [--ref REF] get the new repository version, upgrade Debian
-#                           packages, then run `update`
+#                           packages, then run `update`. Typing `update` in a
+#                           terminal runs this one
 #   apply [service...]      re-render configs from .env, restart services
 #   status                  one line per service
 #   reset-login             new env-editor password (lost login)
@@ -44,6 +45,9 @@ TORRENT_USER=torrent
 GLUETUN_USER=gluetun
 ENV_EDITOR_PORT=9191
 CREDS_FILE=/root/torrent-stack.creds
+# `update` in a terminal: runs self-update. Not in /usr/local/bin, which
+# `pct enter` and `pct exec` don't search.
+UPDATE_CMD=/usr/bin/update
 RUN_DIR=/run/torrent-stack            # root-only runtime files (lock, snapshots)
 LOCK_FILE=$RUN_DIR/install.lock
 TMPFILES_CONF=/etc/tmpfiles.d/torrent-stack.conf
@@ -155,6 +159,7 @@ Usage: bash $TS_ROOT/native/install.sh <command>
                           the container's Debian packages, then run 'update'.
                           --ref switches to another branch or tag;
                           --no-os-upgrade skips the Debian package upgrade.
+                          Short form: type 'update' in the terminal.
   update                  Install components whose version in
                           native/versions.env changed and restart only those
                           (self-update runs this for you).
@@ -1133,6 +1138,7 @@ install_summary() {
         echo "  qBittorrent (VueTorrent): http://$ip:${S[port_qbittorrent]}"
         echo "  Jackett:                http://$ip:${S[port_jackett]}"
         echo "  Cloudflare solver:      http://$ip:${S[port_flaresolverr]}"
+        echo "  Update later:           type 'update'"
     fi
     gate_note
 }
@@ -1140,6 +1146,24 @@ install_summary() {
 # ---------------------------------------------------------------------------
 # Subcommands
 # ---------------------------------------------------------------------------
+# Is $UPDATE_CMD the file write_update_command wrote (and not one of yours)?
+update_command_is_ours() {
+    [[ -f "$UPDATE_CMD" ]] && grep -qF "Written by torrent-stack's native/install.sh" "$UPDATE_CMD"
+}
+
+# `update` in the container's terminal runs self-update, options included.
+write_update_command() {
+    if [[ -e "$UPDATE_CMD" || -L "$UPDATE_CMD" ]] && ! update_command_is_ours; then
+        msg_warn "$UPDATE_CMD is not from this installer, so it was left alone. Update with: bash $TS_ROOT/native/install.sh self-update"
+        return 0
+    fi
+    install -D -m 0755 /dev/stdin "$UPDATE_CMD" <<EOF
+#!/bin/bash
+# Written by torrent-stack's native/install.sh; its uninstall removes it.
+exec bash $(printf '%q' "$TS_ROOT/native/install.sh") self-update "\$@"
+EOF
+}
+
 cmd_install() {
     need_root; check_platform; take_lock; read_versions
     msg_info "Installing the torrent stack natively in $TS_ROOT"
@@ -1167,6 +1191,7 @@ cmd_install() {
     render_and_reload
     systemctl daemon-reload
     enable_units
+    write_update_command
     reload_killswitch
     systemctl start torrent-killswitch-check.timer
     sync_notify
@@ -1206,6 +1231,7 @@ cmd_update() {
     fix_ownership
     render_and_reload
     enable_units
+    write_update_command
     reload_killswitch
     sync_notify
     # Restart only what changed, and only if it was running before.
@@ -1412,6 +1438,7 @@ cmd_uninstall() {
     bash "$SCRIPT_DIR/lib/gluetun-iptables.sh" restore >/dev/null 2>&1 || true
     msg_ok "Services and kill switch removed"
 
+    if update_command_is_ours; then rm -f "$UPDATE_CMD"; fi
     [[ -L /gluetun ]] && rm -f /gluetun
     rm -rf "${LIB:?}" /var/tmp/torrent-stack-build.* "${RUN_DIR:?}"
     # Everything in /etc/torrent-stack was rendered from .env, except your
