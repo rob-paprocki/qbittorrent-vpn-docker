@@ -10,6 +10,15 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.3.2] - 2026-12-29
+**Upgrading:** to get the fix, stop the env-editor, run `git pull` in the stack folder and start the editor again. The apps keep running.
+
+### Fixed
+
+- Env-editor: **configure** on the **Indexers** page ended in "Internal Server Error" for every indexer, and **remove** said it had worked but removed nothing. Jackett only accepts these from a signed-in browser, and the editor never signed in. It does now, unless you gave Jackett an admin password; then it sends you to Jackett's own page.
+- Env-editor: unticking a box in an indexer's settings had no effect, empty fields were filled with the word "None", and captcha pictures were missing. The page now also keeps what you typed when Jackett refuses it, and says why.
+- Env-editor: indexers you already added have an **edit** button.
+
 ## [4.3.1] - 2026-12-28
 **Upgrading:** nothing to do.
 

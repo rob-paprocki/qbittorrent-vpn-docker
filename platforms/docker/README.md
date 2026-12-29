@@ -98,7 +98,9 @@ Delete `configs/env-editor/credentials.json` (in the repository folder, whatever
 
 ### Add indexers
 
-With the stack up, the editor's **Indexers** tab lists everything in Jackett's catalog. Click **configure** on an indexer, fill in the credentials Jackett asks for, and save. Public trackers need none; private trackers ask for a passkey, a cookie or similar. Jackett's own UI at `http://<host>:${JACKETT_PORT}` still works if you prefer it.
+With the stack up, the editor's **Indexers** tab lists everything in Jackett's catalog. Click **configure** on an indexer, fill in the credentials Jackett asks for, and save. Public trackers need none; private trackers ask for a passkey, a cookie or similar. Saving logs in to the tracker, so it can take a minute, and if that fails the page shows what Jackett said. **edit** changes an indexer you already added.
+
+Jackett's own UI at `http://<host>:${JACKETT_PORT}` does the same job. Use it if you gave Jackett an admin password, because the editor can't sign in then.
 
 ### Deploy on the paired docker-pve VM (Dockhand)
 

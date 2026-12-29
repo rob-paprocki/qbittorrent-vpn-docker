@@ -22,6 +22,7 @@
             <td class="dim">{{ i.type }}</td>
             <td class="dim">{{ i.language }}</td>
             <td>
+              <a class="button" href="{{ url_for('indexer_configure', indexer_id=i.id) }}">edit</a>
               <form method="post" action="{{ url_for('indexer_delete', indexer_id=i.id) }}" style="display:inline">
                 <button type="submit" class="link-button danger"
                         onclick="return confirm('Remove {{ i.name }}?')">remove</button>

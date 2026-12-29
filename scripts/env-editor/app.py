@@ -29,12 +29,12 @@ from pathlib import Path
 
 import bcrypt
 import requests
-from flask import Flask, Response, abort, flash, redirect, render_template, request, session, url_for
+from flask import Flask, Response, flash, redirect, render_template, request, session, url_for
 
 import env_io
 import restart_map
 import seed_configs
-from jackett_api import JackettClient
+from jackett_api import INPUT_TYPES, JackettClient, JackettError
 
 # ---------------------------------------------------------------------------
 # Paths, resolved relative to the repo root (parent of scripts/)
@@ -316,12 +316,14 @@ def _compose(log: list[str], *args: str, timeout: int = 180) -> bool:
 @require_auth
 def indexers_page():
     client = _jackett_client()
-    if not client:
+    if not client or not client.ping():
         return render_template("indexers.html", up=False, configured=[], available=[])
-    if not client.ping():
-        return render_template("indexers.html", up=False, configured=[], available=[])
-    configured = client.list_indexers(configured=True)
-    available = client.list_indexers(configured=False)
+    try:
+        configured = client.list_indexers(configured=True)
+        available = client.list_indexers(configured=False)
+    except JackettError as problem:
+        flash(str(problem), "error")
+        configured = available = []
     return render_template(
         "indexers.html", up=True,
         configured=configured, available=available,
@@ -332,39 +334,59 @@ def indexers_page():
 @require_auth
 def indexer_configure(indexer_id: str):
     client = _jackett_client()
-    if not client or not client.ping():
-        abort(503, "Jackett is not reachable")
+    if not client:
+        flash("Jackett isn't set up yet.", "error")
+        return redirect(url_for("indexers_page"))
+    posted: list[dict] = []
     if request.method == "POST":
-        schema = client.get_config_schema(indexer_id)
-        for item in schema:
-            iid = item.get("id")
-            if iid is None:
-                continue
-            posted = request.form.get(f"f_{iid}")
-            if posted is None:
-                continue
-            if item.get("type") == "inputbool":
-                item["value"] = posted == "on"
-            else:
-                item["value"] = posted
-        result = client.configure(indexer_id, schema)
-        if result.get("ok"):
+        posted = _posted_indexer_config(request.form)
+        try:
+            client.configure(indexer_id, posted)
+        except JackettError as problem:
+            flash(f"Not saved. {problem}", "error")
+        else:
             flash(f"Indexer {indexer_id} configured.", "ok")
             return redirect(url_for("indexers_page"))
-        flash(f"Jackett rejected the config: {result.get('detail')}", "error")
-    schema = client.get_config_schema(indexer_id)
-    return render_template("indexer_configure.html",
-                           indexer_id=indexer_id, schema=schema)
+    try:
+        schema = client.get_config_schema(indexer_id)
+    except JackettError as problem:
+        flash(str(problem), "error")
+        return redirect(url_for("indexers_page"))
+    # After a refusal, keep what was typed. A captcha is new each time.
+    typed = {item["id"]: item for item in posted if "captcha" not in item["id"].lower()}
+    for item in schema:
+        item.update(typed.get(item.get("id"), {}))
+    return render_template("indexer_configure.html", indexer_id=indexer_id,
+                           schema=schema, input_types=INPUT_TYPES)
+
+
+def _posted_indexer_config(form) -> list[dict]:
+    """The indexer form as Jackett wants it. The form lists its own fields, because
+    a browser doesn't send an unticked box and asking Jackett again would replace
+    the captcha that was just answered."""
+    config = []
+    for entry in form.getlist("field"):
+        kind, _, iid = entry.partition(":")
+        if kind == "inputbool":
+            config.append({"id": iid, "value": f"f_{iid}" in form})
+        elif kind == "inputcheckbox":
+            config.append({"id": iid, "values": form.getlist(f"f_{iid}")})
+        else:
+            config.append({"id": iid, "value": form.get(f"f_{iid}", "")})
+    return config
 
 
 @app.route("/indexers/<indexer_id>/delete", methods=["POST"])
 @require_auth
 def indexer_delete(indexer_id: str):
     client = _jackett_client()
-    if not client or not client.delete(indexer_id):
-        flash(f"Could not delete {indexer_id}.", "error")
-    else:
+    try:
+        if not client:
+            raise JackettError("Jackett isn't set up yet.")
+        client.delete(indexer_id)
         flash(f"Removed {indexer_id}.", "ok")
+    except JackettError as problem:
+        flash(f"Could not remove {indexer_id}. {problem}", "error")
     return redirect(url_for("indexers_page"))
 
 
