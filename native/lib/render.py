@@ -64,6 +64,7 @@ WIREGUARD_MARK = 51820              # Gluetun's fixed mark on encrypted packets
 SERVICES = ["gluetun", "qbittorrent", "jackett", "flaresolverr",
             "filebrowser", "env-editor"]
 GATED = ["gluetun", "qbittorrent", "jackett", "flaresolverr"]
+SOLVER_LABEL = {"byparr": "Byparr", "flaresolverr": "FlareSolverr"}
 
 # Address ranges counted as "LAN" for replies to the web UIs: RFC 1918,
 # carrier-grade NAT (Tailscale and similar use it), link-local, and the
@@ -97,6 +98,9 @@ def load_env(root: Path, env_path: Path | None = None) -> tuple[dict[str, str], 
     current = env_io.parse_env_literal(env_path or root / ".env")
     merged = dict(example)
     merged.update(current)
+    # A missing SOLVER_IMAGE is an .env from before that key, not a new one:
+    # it stays on FlareSolverr, as in Docker and as the env-editor shows it.
+    merged["SOLVER_IMAGE"] = current.get("SOLVER_IMAGE") or env_io.WHEN_MISSING["SOLVER_IMAGE"]
     return merged, example
 
 
@@ -108,6 +112,19 @@ def _int(env: dict[str, str], key: str, lo: int, hi: int) -> int:
     if not lo <= value <= hi:
         raise ConfigError(f"{key}={value} is outside {lo}-{hi}")
     return value
+
+
+def _solver(env: dict[str, str]) -> str:
+    """The Cloudflare solver to run as torrent-flaresolverr."""
+    import env_io   # load_env() has put its folder on sys.path
+    name = env_io.solver_name(env["SOLVER_IMAGE"])
+    if name is None:
+        raise ConfigError(f"SOLVER_IMAGE={env['SOLVER_IMAGE']} is not one of "
+                          f"{env_io.BYPARR_IMAGE} and {env_io.FLARESOLVERR_IMAGE}")
+    # Byparr is only installed on amd64 (native/install.sh).
+    if name == "byparr" and os.uname().machine != "x86_64":
+        return "flaresolverr"
+    return name
 
 
 def _port(env: dict[str, str], key: str) -> int:
@@ -287,6 +304,7 @@ def settings(root: Path, env_path: Path | None = None) -> dict:
         "pgid": pgid,
         "tz": env.get("TZ", "").strip() or "UTC",
         "ports": ports,
+        "solver": _solver(env),
         "config_root": str(config_root),
         "downloads_root": str(_path(root, env.get("DOWNLOADS_PATH", ""), "DOWNLOADS_PATH", False)),
         "incomplete_root": str(_path(root, env.get("INCOMPLETE_DOWNLOADS", ""), "INCOMPLETE_DOWNLOADS", False)),
@@ -895,8 +913,17 @@ TimeoutStopSec=30
 WantedBy=multi-user.target
 """
 
+    if s["solver"] == "byparr":
+        solver = (f"ExecStart=/bin/bash {sd_arg(str(lib_dir / 'byparr-start.sh'))} "
+                  f"{LIB}/byparr/python/bin/python3 -u {LIB}/byparr/app/main.py")
+    else:
+        solver = f"""# Keep FlareSolverr's patched copy of Debian's chromedriver in step with
+# the installed chromium package.
+ExecStartPre=+/bin/bash {sd_arg(str(lib_dir / 'flaresolverr-prestart.sh'))} {TORRENT_USER}
+ExecStart={LIB}/flaresolverr/venv/bin/python -u {LIB}/flaresolverr/src/flaresolverr.py"""
+    # The unit keeps this name with either solver, like the compose service.
     out["torrent-flaresolverr.service"] = f"""[Unit]
-Description=torrent-stack: FlareSolverr (internet only through the VPN)
+Description=torrent-stack: Cloudflare solver {SOLVER_LABEL[s['solver']]} (internet only through the VPN)
 {doc}
 {vpn_after}
 {gate}
@@ -906,10 +933,11 @@ Type=simple
 {torrent_common}
 EnvironmentFile={ETC}/flaresolverr.env
 WorkingDirectory={sd_path(str(cfg / 'flaresolverr'))}
-# Keep FlareSolverr's patched copy of Debian's chromedriver in step with
-# the installed chromium package.
-ExecStartPre=+/bin/bash {sd_arg(str(lib_dir / 'flaresolverr-prestart.sh'))} {TORRENT_USER}
-ExecStart={LIB}/flaresolverr/venv/bin/python -u {LIB}/flaresolverr/src/flaresolverr.py
+{solver}
+# Browsers that are left behind stop here instead of filling the container,
+# as with mem_limit in compose.yaml.
+MemoryMax=2G
+MemorySwapMax=0
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
@@ -1016,7 +1044,15 @@ def app_envs(s: dict, bootstrap_password: str | None) -> dict[str, tuple[str, in
             ("LOG_LEVEL", "info"),
             ("HOST", "0.0.0.0"),
             ("PORT", str(ports["flaresolverr"])),
-        ], header), 0o644),
+        ] + ([
+            # The browser is root's, in LIB. The cache is Byparr's own: it
+            # keeps the GeoIP database there (byparr-start.sh copies in the first).
+            ("INVISIBLE_PLAYWRIGHT_ENGINE_DIR", f"{LIB}/byparr/engine"),
+            ("XDG_CACHE_HOME", f"{cfg}/flaresolverr/cache"),
+            # As in compose.yaml.
+            ("BROWSER_TELEMETRY", "false"),
+            ("MAX_CONCURRENT_BROWSERS", "2"),
+        ] if s["solver"] == "byparr" else []), header), 0o644),
     }
     out["filebrowser"] = (env_file(common + [("HOME", f"{cfg}/filebrowser")], header), 0o644)
     return out

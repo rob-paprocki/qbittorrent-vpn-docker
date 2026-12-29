@@ -513,6 +513,28 @@ echo "# changed by the test" >>"$STACK/scripts/notify-vpn.sh"
 run_inst newvpnscript -- --apply
 check "...and so does a new notify-vpn.sh" test "$RC" == 0 -a "$(id_of gluetun)" != "$gl"
 
+section "SOLVER_IMAGE: missing, set and wrong"
+BYPARR=ghcr.io/thephaseless/byparr:main FLARE=ghcr.io/flaresolverr/flaresolverr:latest
+solver_in() { sed -n '/^  flaresolverr:$/,/^    image:/s/^    image: //p' "$1"; }
+cp "$STACK/.env" "$WORK/env.solver"
+check "a fresh install runs Byparr" test "$(solver_in "$STATE/apps/torrent-stack.yml")" == "'$BYPARR'"
+for line in "" "SOLVER_IMAGE="; do
+  sed "s|^SOLVER_IMAGE=.*|$line|" "$WORK/env.solver" >"$STACK/.env"
+  PATH="$SHIM_PATH" TS_APPDATA="$APPDATA" bash "$INSTALL" --print-yaml >"$OUT/solver-old.yml" 2>/dev/null
+  check ".env with '${line:-no SOLVER_IMAGE}': stays on FlareSolverr" test "$(solver_in "$OUT/solver-old.yml")" == "'$FLARE'"
+  check "...the drift check agrees" python3 -I "$HERE/lib/compare_compose.py" "$OUT/solver-old.yml" "$SRC/compose.yaml" "$STACK/.env" "$STACK"
+done
+sed '/^SOLVER_IMAGE=/d' "$WORK/env.solver" >"$STACK/.env"
+run_inst solver-rerun -- -y
+check "re-running the installer does not switch it" bash -c "test $RC == 0 && ! grep -q '^SOLVER_IMAGE=' '$STACK/.env'"
+run_inst solver-byparr TS_SOLVER_IMAGE="$BYPARR" -- -y
+check "TS_SOLVER_IMAGE switches it" test "$RC$(solver_in "$STATE/apps/torrent-stack.yml")" == "0'$BYPARR'"
+sed -i "s|^SOLVER_IMAGE=.*|SOLVER_IMAGE='not an image'|" "$STACK/.env"
+run_inst solver-bad -- --apply
+check "a value that is no image name is refused" bash -c "test $RC != 0 && grep -q 'SOLVER_IMAGE=.*is not the name of a Docker image' '$OUT/solver-bad.log'"
+cp "$WORK/env.solver" "$STACK/.env"
+run_inst solver-back -- --apply
+
 section "NOTIFY_EVENTS: missing, empty and set"
 events_in() { sed -n "s/^      NOTIFY_EVENTS: '\(.*\)'$/[\1]/p" "$1"; }
 cp "$STACK/.env" "$WORK/env.events"

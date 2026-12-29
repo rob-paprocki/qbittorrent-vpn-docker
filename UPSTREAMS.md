@@ -35,12 +35,22 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
   - Ports 8000 (control server) and 9999 (health server) are taken inside the shared network; `QBIT_WEBUI_PORT` must avoid them.
 - **Pin to a specific version (if you need to roll back):** replace `:latest` with a tag from <https://github.com/qdm12/gluetun/releases>.
 
+### `ghcr.io/thephaseless/byparr`
+
+- **Tag:** `:main`, the development build, set by `SOLVER_IMAGE` in `.env` (new installs). It runs as the service `flaresolverr`. The last release (3.1.1, `:latest`) leaves browsers running when a page blocks its own script; the fixes ([#479](https://github.com/ThePhaseless/Byparr/pull/479), [#480](https://github.com/ThePhaseless/Byparr/pull/480)) came after it. **Once a release has them**, change `BYPARR_IMAGE` in `scripts/env-editor/env_io.py`, `.env.example` and the installers' help to `:latest`.
+- **Source:** [`ThePhaseless/Byparr`](https://github.com/ThePhaseless/Byparr)
+- **Breaking signals:** the `/v1` answer (`solution.cookies`, `solution.userAgent`), port 8191 inside (`PORT`), and `BROWSER_TELEMETRY` and `MAX_CONCURRENT_BROWSERS`, which `compose.yaml` sets.
+  - It ignores `cmd` and `postData`: every request is a GET. Jackett is fine with that. It takes only the cookie and user agent, then sends its own request (a login too) again.
+  - Jackett asks for one page at a time, whatever the number of indexers (a static lock in FlareSolverrSharp), and gives up 5 seconds after its `FlareSolverrMaxTimeout`.
+  - `/health` in 3.1.1 opens a browser and loads google.com on each call. In `:main` it only answers.
+- **Pin to a specific version:** set `SOLVER_IMAGE` to a tag from <https://github.com/ThePhaseless/Byparr/releases>. The env-editor keeps a value it doesn't know.
+
 ### `ghcr.io/flaresolverr/flaresolverr`
 
-- **Tag:** `:latest`
+- **Tag:** `:latest`, when `SOLVER_IMAGE` names it or is missing. 3.5.2 fails Cloudflare's check ([#1835](https://github.com/FlareSolverr/FlareSolverr/issues/1835)).
 - **Source:** [`FlareSolverr/FlareSolverr`](https://github.com/FlareSolverr/FlareSolverr)
 - **Breaking signals:** API endpoint shape or the Jackett integration contract. Jackett reaches FlareSolverr at `http://127.0.0.1:8191` (its `FlareSolverrUrl` in `configs/jackett/Jackett/ServerConfig.json`): both share Gluetun's network, and FlareSolverr listens on its default port 8191 there, whatever `FLARESOLVERR_PORT` is (`compose.yaml` publishes `FLARESOLVERR_PORT:8191`). A change of FlareSolverr's default port (`PORT`) or of its `/v1` API would break that.
-- **Pin to a specific version:** replace `:latest` with a tag from <https://github.com/FlareSolverr/FlareSolverr/releases>.
+- **Pin to a specific version:** set `SOLVER_IMAGE` to a tag from <https://github.com/FlareSolverr/FlareSolverr/releases>.
 
 ### `lscr.io/linuxserver/qbittorrent` and `lscr.io/linuxserver/jackett`
 
@@ -86,6 +96,8 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 | VueTorrent | `VUETORRENT_VERSION`, `VUETORRENT_SHA256` | v2.40.0 | <https://github.com/VueTorrent/VueTorrent/releases> |
 | Jackett, self-contained binaries | `JACKETT_VERSION`, `JACKETT_SHA256_AMD64`, `JACKETT_SHA256_ARM64` | v0.25.257 | <https://github.com/Jackett/Jackett/releases> |
 | FlareSolverr, run from source | `FLARESOLVERR_VERSION`, `FLARESOLVERR_COMMIT` | v3.5.2 | <https://github.com/FlareSolverr/FlareSolverr> |
+| Byparr, run from source (amd64) | `BYPARR_COMMIT` | commit `6fa872d` (2026-12-28) | <https://github.com/ThePhaseless/Byparr> |
+| Python, for Byparr only | `PYTHON_VERSION`, `PYTHON_BUILD`, `PYTHON_SHA256_AMD64` | 3.15.3, build 20261215 | <https://github.com/astral-sh/python-build-standalone/releases> |
 | FileBrowser Quantum | `FILEBROWSER_VERSION`, `FILEBROWSER_SHA256_AMD64`, `FILEBROWSER_SHA256_ARM64` | v2.1.1-stable | <https://github.com/gtsteffaniak/filebrowser/releases> |
 | qBittorrent's Jackett search plugin | `QBIT_SEARCH_PLUGINS_COMMIT`, `QBIT_JACKETT_PLUGIN_SHA256` | commit `b67ae21` | <https://github.com/qbittorrent/search-plugins> |
 
@@ -99,7 +111,7 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
    ```
 
    It downloads every pinned file, for amd64 and arm64, and prints ready-to-paste `KEY=sha256` lines, plus `GLUETUN_COMMIT` and `FLARESOLVERR_COMMIT` from `git ls-remote` (for an annotated tag, the commit it points at). It needs only bash, curl, git and sha256sum, and no root, so run it on any Linux machine with internet access. This is trust on first use: it records whatever GitHub serves today, so read the release notes before you paste. For the search plugin, pick the new commit first (`git ls-remote https://github.com/qbittorrent/search-plugins refs/heads/master`), put it in `QBIT_SEARCH_PLUGINS_COMMIT`, then run `pins` for its sha256.
-3. For FlareSolverr, regenerate `native/locks/flaresolverr.txt` too (below). `install` and `update` stop if FlareSolverr's own pins are missing from it.
+3. For FlareSolverr, regenerate `native/locks/flaresolverr.txt` too (below). `install` and `update` stop if FlareSolverr's own pins are missing from it. For Byparr, regenerate `native/locks/byparr.txt` and put the sha256 of its `uv.lock` in the comment at the top; they stop if that differs. `pins` doesn't look up `BYPARR_COMMIT`: it has no tag, so take one from [its commits](https://github.com/ThePhaseless/Byparr/commits/main).
 4. Commit, then in the container: `bash /opt/torrent-stack/native/install.sh self-update` (or the host script's `--update`). `update` reinstalls and restarts only the components whose lines changed. A change to how a component is installed, with the same version, needs its `RECIPE` number in `native/install.sh` bumped so `update` notices.
 
 **Breaking signals, per component** (details in [native/README.md](native/README.md)):
@@ -108,6 +120,7 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 - **qBittorrent:** settings migrations (the 5.3 `[WebUI]` move above; `native/lib/render.py` moves old keys across) and the release tag format `release-<qBittorrent>_v<libtorrent>`.
 - **Jackett:** needs Debian's `libicu76`; a Jackett that wants another ICU version needs `PACKAGES` in `native/install.sh` changed. It runs with `--NoUpdates` and `--DataFolder`.
 - **FlareSolverr:** the install changes its chromedriver path (`/app/chromedriver`) and stops if upstream moved it; it uses Debian's `chromium` and `chromium-driver`, which apt keeps current.
+- **Byparr:** its `Dockerfile` is the recipe `stage_byparr` follows: compare the two at a bump, above all the Python version in `pyproject.toml` and the system libraries (`BYPARR_PACKAGES`, from Playwright's `install-deps firefox`). `INVISIBLE_PLAYWRIGHT_ENGINE_DIR` and `XDG_CACHE_HOME` say where its browser and its cache are. On arm64 it takes its Firefox from another repository; nobody has tried that here, so arm64 stays on FlareSolverr.
 - **FileBrowser:** `native/lib/filebrowser-prestart.sh` sets the admin password with `filebrowser user set admin --password --admin`, reading the password on stdin. A change to that command breaks the native login.
 - **Search plugin:** it is Python code that qBittorrent runs. The pins are shared: `scripts/env-editor/seed_configs.py` reads the same two lines, for the env-editor and every Docker-style installer, and refuses a download whose sha256 differs.
 
@@ -124,6 +137,7 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 |---|---|---|
 | `env-editor.txt` | The env-editor's venv in the native install (bcrypt 5.0.0, flask 3.1.3, requests 2.34.2 and their dependencies) | `scripts/env-editor/requirements.txt` |
 | `flaresolverr.txt` | All 24 Python packages FlareSolverr needs, dependencies included | FlareSolverr's `requirements.txt` at `FLARESOLVERR_VERSION` |
+| `byparr.txt` | Byparr's Python packages, dependencies included. One of them, `invisible-core`, holds the sha256 of the Firefox build it downloads | Byparr's `uv.lock` at `BYPARR_COMMIT` |
 | `build-tools.txt` | setuptools 84.2.1, to build `func-timeout`, which ships only as source | a file containing just `setuptools` |
 
 Every line has an exact version and the sha256 of each file pip may use; pip runs with `--require-hashes --no-deps`. Regenerate on Debian 13 (Python 3.13) with pip-tools 7.5.2, keeping the comment block at the top of each file:

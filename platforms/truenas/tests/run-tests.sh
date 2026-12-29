@@ -402,6 +402,17 @@ check "every call matches the 25.10 API docs" no_schema_errors
 gluetun_env() { # KEY: its value in the stored YAML ("absent" when missing)
   q "st['apps']['torrent-stack']['config']['services']['gluetun']['environment'].get('$1', 'absent')"
 }
+solver() { q "st['apps']['torrent-stack']['config']['services']['flaresolverr']['image']"; }
+byparr=ghcr.io/thephaseless/byparr:main flare=ghcr.io/flaresolverr/flaresolverr:latest
+check "a new app runs Byparr" test "$(solver)" == "$byparr"
+state_set "s = st['apps']['torrent-stack']['config']['services']['flaresolverr']; s['image'] = '$flare'; [s.pop(k, None) for k in ('shm_size', 'mem_limit', 'memswap_limit', 'healthcheck')]"
+run
+check "an app from before SOLVER_IMAGE: the update keeps FlareSolverr" test "$RC$(solver)" == "0$flare"
+TS_SOLVER_IMAGE="$byparr" run
+check "TS_SOLVER_IMAGE switches it" test "$RC$(solver)" == "0$byparr"
+run
+check "  ... and a re-run keeps it that way" test "$RC$(solver)" == "0$byparr"
+check "  ... the drift check agrees" same_as_compose
 check "NOTIFY_EVENTS starts as port" test "$(gluetun_env NOTIFY_EVENTS)" == port
 state_set "e = st['apps']['torrent-stack']['config']['services']['gluetun']['environment']; del e['NOTIFY_EVENTS']; v = st['apps']['torrent-stack']['config']['services']['gluetun']['volumes']; v[:] = [x for x in v if 'notify.sh' not in x]"
 run

@@ -63,11 +63,12 @@ def _current_env() -> dict[str, str]:
     """.env as the form shows it and compares with it.
 
     A key that is missing from an older .env counts as the value the stack
-    uses then, and NOTIFY_EVENTS is written the way the form submits it.
-    Otherwise every save would report a change nobody made, and restart
-    Gluetun for it.
+    uses then (for SOLVER_IMAGE an empty one too: compose.yaml has :- there),
+    and NOTIFY_EVENTS is written the way the form submits it. Otherwise every
+    save would report a change nobody made, and restart Gluetun for it.
     """
     env = {**env_io.WHEN_MISSING, **_parse_env(ENV_PATH)}
+    env["SOLVER_IMAGE"] = env["SOLVER_IMAGE"] or env_io.WHEN_MISSING["SOLVER_IMAGE"]
     env["NOTIFY_EVENTS"] = ",".join(env_io.split_events(env["NOTIFY_EVENTS"])[0])
     return env
 
@@ -155,7 +156,11 @@ def _render_form(values: dict[str, str], problem: str | None = None):
     sections: dict[str, list[dict]] = {}
     for f in env_io.FIELDS:
         entry = dict(f)
-        entry["value"] = values.get(f["name"], "")
+        entry["value"] = value = values.get(f["name"], "")
+        if value and f["type"] == "select" and "choices" in f and value not in f["choices"]:
+            # Set by hand in .env (a pinned image, say). Without an option of
+            # its own the browser would show, and save, the first choice.
+            entry["choices"] = [*f["choices"], value]
         sections.setdefault(f["section"], []).append(entry)
     return render_template(
         "form.html",
@@ -508,6 +513,11 @@ def _values_problem(submitted: dict[str, str]) -> str | None:
     like native/lib/render.py, and then also asks render.py.
     """
     problems = env_io.login_problems(submitted, _parse_env(ENV_EXAMPLE), unset_ok=NATIVE)
+    # Docker would run whatever image this names, so take only the two on
+    # offer, or what .env has already.
+    known = [*env_io.FIELD_BY_NAME["SOLVER_IMAGE"]["choices"], _current_env()["SOLVER_IMAGE"]]
+    if submitted["SOLVER_IMAGE"] not in known:
+        problems.append("SOLVER_IMAGE must be one of: " + ", ".join(dict.fromkeys(known)))
     if problems:
         return "\n".join(problems)
     if NATIVE:

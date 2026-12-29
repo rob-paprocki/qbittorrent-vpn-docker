@@ -119,7 +119,7 @@ readonly COMPOSE_KEYS=(
   PUID PGID TZ CONFIG_PATH DOWNLOADS_PATH INCOMPLETE_DOWNLOADS
   VPN_TYPE VPN_PROVIDER OPENVPN_USER OPENVPN_PASSWORD OPENVPN_PROTOCOL
   WIREGUARD_PRIVATE_KEY WIREGUARD_ADDRESSES PORT_FORWARD_ONLY
-  VPN_PORT_FORWARDING SERVER_COUNTRIES
+  VPN_PORT_FORWARDING SERVER_COUNTRIES SOLVER_IMAGE
   QBIT_WEBUI_PORT JACKETT_PORT FLARESOLVERR_PORT FILEBROWSER_PORT
   QBITTORRENT_USER QBITTORRENT_PASSWORD SCRIPT_NOTIFY_URL NOTIFY_EVENTS
   COMPOSE_PROFILES WATCHTOWER_NOTIFICATION_URL WATCHTOWER_NOTIFICATION_LEVEL
@@ -252,6 +252,9 @@ Environment variables (all optional; they also pre-fill the questions):
   TS_NOTIFY_EVENTS=port      Which messages go to that Discord webhook,
                              comma-separated: port, download, vpn, service
                              (service sends nothing here); empty for none.
+  TS_SOLVER_IMAGE=IMAGE      What gets Jackett past Cloudflare's checks:
+                             ghcr.io/thephaseless/byparr:main (new installs)
+                             or ghcr.io/flaresolverr/flaresolverr:latest.
   TS_SOURCE_DIR=/path        Copy this local checkout instead of downloading.
   TS_REF=main                Branch or tag to download.  TS_REPO_URL  for a fork.
                              --update remembers both from the last download.
@@ -1328,6 +1331,7 @@ wizard() {
   set_setting SCRIPT_NOTIFY_URL "$notify"
   # Only when given: an existing .env keeps its value, or stays without one.
   if [[ -n "${TS_NOTIFY_EVENTS+x}" ]]; then set_setting NOTIFY_EVENTS "$TS_NOTIFY_EVENTS"; fi
+  if [[ -n "${TS_SOLVER_IMAGE:-}" ]]; then set_setting SOLVER_IMAGE "$TS_SOLVER_IMAGE"; fi
   if [[ "$watchtower" == 1 ]]; then
     set_setting COMPOSE_PROFILES "watchtower"
   else
@@ -1369,6 +1373,8 @@ check_inline_values() {
   for key in QBIT_WEBUI_PORT JACKETT_PORT FLARESOLVERR_PORT FILEBROWSER_PORT; do
     valid_port "${E[$key]}" || die "${key}='${E[$key]}' in ${ENV_FILE} is not a valid port."
   done
+  [[ -z "${E[SOLVER_IMAGE]}" || "${E[SOLVER_IMAGE]}" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] ||
+    die "SOLVER_IMAGE='${E[SOLVER_IMAGE]}' in ${ENV_FILE} is not the name of a Docker image."
   local dup
   dup=$(printf '%s\n' "${E[QBIT_WEBUI_PORT]}" "${E[JACKETT_PORT]}" "${E[FLARESOLVERR_PORT]}" "${E[FILEBROWSER_PORT]}" | sort | uniq -d | head -n1)
   [[ -z "$dup" ]] || die "Port ${dup} is used for two web UIs in ${ENV_FILE}; give each its own port."
@@ -1460,6 +1466,11 @@ compose_image() {
     in_s && cur == svc && /^    image:/ {
       sub(/^    image:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/["\047]/, ""); print; exit
     }' "$COMPOSE_SRC")
+  # ${KEY:-default}, as for the Cloudflare solver: the image .env names, or
+  # the default when it names none.
+  if [[ "$img" =~ ^\$\{([A-Z_]+):-([^{}]+)\}$ ]]; then
+    img=${E[${BASH_REMATCH[1]}]:-${BASH_REMATCH[2]}}
+  fi
   [[ "$img" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] ||
     die "Could not read the image of service '$1' from ${COMPOSE_SRC}."
   printf '%s' "$img"
@@ -1627,12 +1638,19 @@ $(xvol /gluetun/update-qbittorrent.sh "Port-forward script from the repository (
 $([[ -z "$notify_sh" ]] || xvol /gluetun/notify.sh "Discord helper from the repository (read-only)")
 $([[ -z "$vpn_sh" ]] || xvol /gluetun/notify-vpn.sh "VPN message script from the repository (read-only)")
 
-  # Cloudflare challenge solver for Jackett.
+  # Cloudflare challenge solver for Jackett (Byparr or FlareSolverr).
   flaresolverr:
     image: $(q "$(compose_image flaresolverr)")
     environment:
       TZ: $(v TZ)
       LOG_LEVEL: info
+      BROWSER_TELEMETRY: 'false'
+      MAX_CONCURRENT_BROWSERS: '2'
+    shm_size: 1gb
+    mem_limit: 2g
+    memswap_limit: 2g
+    healthcheck:
+      disable: true
     volumes:
 $(bind_entry "${c}/flaresolverr" /config)
     network_mode: service:gluetun

@@ -52,6 +52,7 @@ If `whiptail` or `dialog` is installed, the installer uses it for the questions.
 | qBittorrent username | `admin` | FileBrowser's admin user is always `admin`, with the same password (see [First login](#first-login)). |
 | qBittorrent password | generated | Leave it empty to get a random 24-character password, shown at the end. A password you type needs 6 characters or more and at most 72 bytes, and cannot be `admin`, because it is also FileBrowser's admin password (see [Password limits](#password-limits)). The wizard asks again until it can be used. |
 | Discord webhook | none | For the stack's messages, such as "port updated". `TS_NOTIFY_EVENTS` picks which ones ([names](../docker/README.md#discord-messages)). |
+| Cloudflare solver | Byparr | Not asked. An older app keeps FlareSolverr, which fails Cloudflare's checks; run the installer again with `TS_SOLVER_IMAGE=ghcr.io/thephaseless/byparr:main` to switch ([the choices](../docker/README.md#the-cloudflare-solver)). |
 | Time zone | TrueNAS's | Not asked; taken from **System > General**. Set `TS_TZ` to override. |
 
 ## What it creates

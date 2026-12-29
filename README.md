@@ -28,15 +28,15 @@ One-line installers set it up on any Linux host with Docker, and on Proxmox VE, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
-  <img alt="Diagram of the stack. At the top is the VPN provider, then the internet. A two-way arrow marked 'only way out' joins it to a box called Gluetun's network. Inside the box, Gluetun (VPN tunnel and firewall, publishing ports 8090, 9117 and 8191) passes the forwarded port to qBittorrent with VueTorrent on 8090. qBittorrent searches through Jackett on 9117, and Jackett uses FlareSolverr on 8191. Below the box, outside it, are the env-editor on port 9191, which runs on the host, edits .env and restarts the apps, and FileBrowser on 8081, which has its own network and shows the downloads. A note at the bottom says that native mode on Proxmox VE and Incus runs the same apps as systemd units in one Debian 13 container, kept on the VPN by an nftables kill switch." src="docs/images/architecture-light.svg">
+  <img alt="Diagram of the stack. At the top is the VPN provider, then the internet. A two-way arrow marked 'only way out' joins it to a box called Gluetun's network. Inside the box, Gluetun (VPN tunnel and firewall, publishing ports 8090, 9117 and 8191) passes the forwarded port to qBittorrent with VueTorrent on 8090. qBittorrent searches through Jackett on 9117, and Jackett uses the Cloudflare solver on 8191. Below the box, outside it, are the env-editor on port 9191, which runs on the host, edits .env and restarts the apps, and FileBrowser on 8081, which has its own network and shows the downloads. A note at the bottom says that native mode on Proxmox VE and Incus runs the same apps as systemd units in one Debian 13 container, kept on the VPN by an nftables kill switch." src="docs/images/architecture-light.svg">
 </picture>
 
 The diagram's Mermaid source is [`docs/images/architecture.mmd`](docs/images/architecture.mmd).
 
 1. Gluetun connects to your VPN provider. qBittorrent, Jackett and FlareSolverr share its network (`network_mode: service:gluetun`), so their traffic goes through the tunnel or nowhere.
-2. Their web UIs are published on the `gluetun` container. The default ports are 8090 for qBittorrent with [VueTorrent](https://github.com/VueTorrent/VueTorrent), 9117 for Jackett and 8191 for FlareSolverr.
+2. Their web UIs are published on the `gluetun` container. The default ports are 8090 for qBittorrent with [VueTorrent](https://github.com/VueTorrent/VueTorrent), 9117 for Jackett and 8191 for the Cloudflare solver.
 3. When the VPN assigns a forwarded port, Gluetun runs `update-qbittorrent.sh`, which logs in to qBittorrent and sets it as the listening port. If qBittorrent isn't up yet, the script keeps trying in the background.
-4. qBittorrent searches through Jackett at `127.0.0.1:9117`. Jackett passes sites behind a Cloudflare challenge to FlareSolverr.
+4. qBittorrent searches through Jackett at `127.0.0.1:9117`. Jackett passes sites behind a Cloudflare challenge to the solver, which is [Byparr or FlareSolverr](platforms/docker/README.md#the-cloudflare-solver).
 5. FileBrowser (8081) has its own network and shows only the downloads.
 6. The env-editor (9191) runs on the host. It edits `.env` and restarts what a change affects.
 7. Native mode on Proxmox VE and Incus runs the same apps as systemd units in one Debian 13 container. Its network stays up when Gluetun stops, so an nftables kill switch lets the apps out only through the tunnel ([native/README.md](native/README.md)).
@@ -151,7 +151,7 @@ The web UIs, at `http://<host>:<port>`:
 |---|---|---|
 | qBittorrent (VueTorrent) | 8090 | your qBittorrent user |
 | Jackett | 9117 | none until you set one |
-| FlareSolverr | 8191 | none; Jackett uses it |
+| Cloudflare solver | 8191 | none; Jackett uses it |
 | FileBrowser | 8081 | `admin`, qBittorrent password |
 | env-editor | 9191 | `admin`, printed password |
 
@@ -190,13 +190,19 @@ Every setting is a key in `.env`, which starts as a copy of `.env.example`. The 
 | `VPN_PORT_FORWARDING` | `on`. Ask for a forwarded port. Keep it on. |
 | `SERVER_COUNTRIES` | `United States`. Exit countries, separated by commas. |
 
+**Cloudflare solver**
+
+| Key | Default and meaning |
+|---|---|
+| `SOLVER_IMAGE` | `ghcr.io/thephaseless/byparr:main`. Or `ghcr.io/flaresolverr/flaresolverr:latest`, which has failed Cloudflare's check since December 2026 ([details](platforms/docker/README.md#the-cloudflare-solver)). Without this line you get FlareSolverr. |
+
 **Ports on the host**
 
 | Key | Default and meaning |
 |---|---|
 | `QBIT_WEBUI_PORT` | `8090`. qBittorrent. Not 9117, 8191, 8000 or 9999. |
 | `JACKETT_PORT` | `9117`. Jackett. |
-| `FLARESOLVERR_PORT` | `8191`. FlareSolverr. |
+| `FLARESOLVERR_PORT` | `8191`. The Cloudflare solver, whichever you run. |
 | `FILEBROWSER_PORT` | `8081`. FileBrowser. |
 
 Inside Gluetun's network, Jackett and FlareSolverr always listen on 9117 and 8191; their keys only change the port on the host ([details](platforms/docker/README.md#ports-inside-and-outside-the-stack)).
@@ -257,6 +263,13 @@ docker compose up -d \
   --force-recreate gluetun \
   qbittorrent jackett flaresolverr
 ```
+
+</details>
+
+<details>
+<summary>Jackett: "FlareSolverr was unable to process the request"</summary>
+
+FlareSolverr has failed Cloudflare's check since December 2026 ([its issue](https://github.com/FlareSolverr/FlareSolverr/issues/1835)). Open the env-editor, set **Solver** to Byparr and press **Apply**. A native install needs its update first, because that brings Byparr.
 
 </details>
 
@@ -327,6 +340,7 @@ Made by [Rob Paprocki](https://github.com/rob-paprocki). The stack is built from
 - [Gluetun](https://github.com/qdm12/gluetun), the VPN client;
 - [qBittorrent](https://www.qbittorrent.org) with the [VueTorrent](https://github.com/VueTorrent/VueTorrent) web UI;
 - [Jackett](https://github.com/Jackett/Jackett) and [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr);
+- [Byparr](https://github.com/ThePhaseless/Byparr);
 - [FileBrowser Quantum](https://github.com/gtsteffaniak/filebrowser);
 - the [LinuxServer.io](https://www.linuxserver.io) qBittorrent and Jackett images;
 - the [nicholas-fedor fork of Watchtower](https://github.com/nicholas-fedor/watchtower);

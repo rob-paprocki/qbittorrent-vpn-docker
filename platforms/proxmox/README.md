@@ -1,8 +1,8 @@
 # Proxmox VE: one-line install in an LXC container
 
-`install.sh` runs on your Proxmox VE host. It creates one small, unprivileged Debian 13 container and installs the whole stack in it as ordinary system services: Gluetun (the VPN), qBittorrent with VueTorrent, Jackett, FlareSolverr, FileBrowser and the env-editor. There is no Docker inside the container.
+`install.sh` runs on your Proxmox VE host. It creates one small, unprivileged Debian 13 container and installs the whole stack in it as ordinary system services: Gluetun (the VPN), qBittorrent with VueTorrent, Jackett, a Cloudflare solver ([Byparr or FlareSolverr](../docker/README.md#the-cloudflare-solver)), FileBrowser and the env-editor. There is no Docker inside the container.
 
-qBittorrent, Jackett and FlareSolverr can only reach the internet through the VPN. A kill switch inside the container blocks them when the VPN is down. The in-container installer (`native/install.sh`, see [native/README.md](../../native/README.md)) sets that up. This script builds the container and hands over to it.
+qBittorrent, Jackett and the solver can only reach the internet through the VPN. A kill switch inside the container blocks them when the VPN is down. The in-container installer (`native/install.sh`, see [native/README.md](../../native/README.md)) sets that up. This script builds the container and hands over to it.
 
 ## Before you start
 
@@ -27,7 +27,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent
    * **Advanced** asks for every setting (see the next section) and shows a summary, which you can accept with **Create** or answer again with **Do-Over**.
 3. Wait. The script downloads the newest Debian 13 template, creates and starts the container, updates its packages, copies in this repository and runs the in-container installer. Its output scrolls past in your terminal.
 4. At the end you see the **env-editor address** (`http://<container-ip>:9191`) and its **first-run login**. Write the login down: it is only shown once. The installer also keeps a copy in `/root/torrent-stack.creds` inside the container. Delete that file once you've noted the login.
-5. Open the env-editor in your browser, log in, enter your VPN provider's details, then press **Preview changes** and **Apply**. Gluetun, qBittorrent, Jackett and FlareSolverr only start once real VPN settings are saved. Until then only the env-editor and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so the editor refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
+5. Open the env-editor in your browser, log in, enter your VPN provider's details, then press **Preview changes** and **Apply**. Gluetun, qBittorrent, Jackett and the solver only start once real VPN settings are saved. Until then only the env-editor and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so the editor refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
 
 ## What the wizard asks
 
@@ -36,7 +36,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent
 | Container ID | next free ID | Checked across the whole cluster. |
 | Hostname | `torrent-stack` | Lowercase letters, digits and `-`. |
 | CPU cores | 2 | |
-| RAM | 4096 MiB | FlareSolverr's Chromium and the Gluetun build like 2 GiB or more. |
+| RAM | 4096 MiB | The Cloudflare solver's browser may take up to 2 GiB, and the Gluetun build likes as much. |
 | Swap | 512 MiB | |
 | Disk | 16 GiB | Downloads land here too unless you mount a host folder. |
 | Storage for the disk | `local-lvm` if present | Only storages that can hold container disks (`rootdir`) are offered. |

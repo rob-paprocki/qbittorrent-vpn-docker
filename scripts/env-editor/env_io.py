@@ -31,9 +31,25 @@ _NON_PF_PROVIDERS = [
 # What NOTIFY_EVENTS can list (scripts/notify.sh knows the same names).
 NOTIFY_EVENTS = ("port", "download", "vpn", "service")
 
+# What SOLVER_IMAGE can name: the images of the two Cloudflare solvers.
+# Byparr's development build, because its last release (3.1.1, :latest) leaves
+# browsers running after a failed check, until the memory is full.
+BYPARR_IMAGE = "ghcr.io/thephaseless/byparr:main"
+FLARESOLVERR_IMAGE = "ghcr.io/flaresolverr/flaresolverr:latest"
+
 # Keys added after the first release whose absence from .env has a meaning
 # of its own: the value the stack uses then (compose.yaml: ${KEY-value}).
-WHEN_MISSING = {"NOTIFY_EVENTS": "port"}
+WHEN_MISSING = {"NOTIFY_EVENTS": "port", "SOLVER_IMAGE": FLARESOLVERR_IMAGE}
+
+
+def solver_name(image: str) -> str | None:
+    """Which solver an image name means: "byparr", "flaresolverr" or None.
+
+    For native installs, which run the program itself: the tag says nothing
+    there, the version is pinned in native/versions.env.
+    """
+    name = (image or WHEN_MISSING["SOLVER_IMAGE"]).split("@")[0].rsplit("/", 1)[-1].split(":")[0]
+    return name if name in ("byparr", "flaresolverr") else None
 
 FIELDS = [
     # --- System ---
@@ -83,12 +99,23 @@ FIELDS = [
     {"name": "SERVER_COUNTRIES", "section": "VPN", "type": "text", "label": "Exit countries",
      "help": "Comma-separated country names (e.g. `Switzerland,Netherlands`)."},
 
+    # --- Cloudflare solver (a native install has no images: there this only
+    # says which of the two programs to run, see solver_name) ---
+    {"name": "SOLVER_IMAGE", "section": "Cloudflare solver", "type": "select",
+     "label": "Solver",
+     "choices": [BYPARR_IMAGE, FLARESOLVERR_IMAGE],
+     "choice_labels": {BYPARR_IMAGE: "Byparr", FLARESOLVERR_IMAGE: "FlareSolverr"},
+     "help": "Gets Jackett past Cloudflare's checks. FlareSolverr has failed the current one "
+             "since December 2026; you can switch back here once it is fixed. With "
+             "Docker, the first switch to Byparr downloads its image (2 GB of disk).",
+     "required": True},
+
     # --- Ports ---
     {"name": "QBIT_WEBUI_PORT", "section": "Ports", "type": "port", "label": "qBittorrent WebUI port",
      "required": True},
     {"name": "JACKETT_PORT", "section": "Ports", "type": "port", "label": "Jackett port",
      "required": True},
-    {"name": "FLARESOLVERR_PORT", "section": "Ports", "type": "port", "label": "FlareSolverr port",
+    {"name": "FLARESOLVERR_PORT", "section": "Ports", "type": "port", "label": "Cloudflare solver port",
      "required": True},
     {"name": "FILEBROWSER_PORT", "section": "Ports", "type": "port", "label": "FileBrowser port",
      "required": True},

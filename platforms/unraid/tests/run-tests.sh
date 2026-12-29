@@ -487,6 +487,21 @@ check "re-run while running: stops qBittorrent before seeding" bash -c "
   [[ -n \$stop && -n \$seed && \$stop -lt \$seed ]]"
 
 # ---------------------------------------------------------------------------
+echo "* SOLVER_IMAGE: missing and set"
+byparr=ghcr.io/thephaseless/byparr:main flare=ghcr.io/flaresolverr/flaresolverr:latest
+solver() { # the image compose gives the Cloudflare solver
+  docker compose -p torrent-stack -f "$STACK_DIR/compose.yaml" --env-file "$STACK_DIR/.env" config --format json |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["flaresolverr"]["image"])'
+}
+check "solver: a new install runs Byparr" test "$(solver)" == "$byparr"
+sed -i '/^SOLVER_IMAGE=/d' "$STACK_DIR/.env"
+check "solver: .env without the key stays on FlareSolverr" test "$(solver)" == "$flare"
+run_installer solver-missing -- --unattended
+check "solver: a re-run does not add the key" bash -c "! grep -q '^SOLVER_IMAGE=' '$STACK_DIR/.env'"
+run_installer solver-set TS_SOLVER_IMAGE="$byparr" -- --unattended
+check "solver: TS_SOLVER_IMAGE is stored and used" test "$(solver)" == "$byparr"
+
+# ---------------------------------------------------------------------------
 echo "* NOTIFY_EVENTS: missing, empty and set"
 events() { # what compose gives Gluetun, in brackets
   docker compose -p torrent-stack -f "$STACK_DIR/compose.yaml" --env-file "$STACK_DIR/.env" config --format json |

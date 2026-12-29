@@ -123,6 +123,13 @@ class Base(unittest.TestCase):
 
     LOGIN = {"QBITTORRENT_USER": "rob", "QBITTORRENT_PASSWORD": "Good-pass-1"}
 
+    def solver(self) -> tuple[str, list[str]]:
+        """(the solver the form shows as chosen, every solver it offers)"""
+        html = self.client.get("/", headers=AUTH).get_data(as_text=True)
+        select = re.search(r'<select name="SOLVER_IMAGE".*?</select>', html, re.S)[0]
+        options = re.findall(r'<option value="([^"]*)" (selected)?', select)
+        return next(v for v, on in options if on), [v for v, _ in options]
+
     def old_env(self) -> None:
         """An .env from before NOTIFY_EVENTS existed."""
         text = editor.ENV_EXAMPLE.read_text().replace("NOTIFY_EVENTS=port\n", "")
@@ -583,6 +590,54 @@ class DockerMode(Base):
         self.apply(form(NOTIFY_EVENTS=[]))
         self.assertEqual(self.ticked(), [])
 
+    def test_switching_the_cloudflare_solver(self) -> None:
+        both = [env_io.BYPARR_IMAGE, env_io.FLARESOLVERR_IMAGE]
+        self.assertEqual(EXAMPLE["SOLVER_IMAGE"], env_io.BYPARR_IMAGE)
+        self.apply(form(**self.LOGIN))
+        self.assertEqual(self.solver(), (env_io.BYPARR_IMAGE, both))
+        for image in (env_io.FLARESOLVERR_IMAGE, env_io.BYPARR_IMAGE):
+            with self.subTest(image=image):
+                DOCKER_LOG.write_text("")
+                self.apply(form(SOLVER_IMAGE=image))
+                self.assertEqual(self.solver(), (image, both))
+                self.assertEqual(env_io.parse_env(editor.ENV_PATH)["SOLVER_IMAGE"], image)
+                # Only the solver: no VPN reconnect, no Jackett restart.
+                calls = DOCKER_LOG.read_text().splitlines()
+                self.assertEqual(len(calls), 1, calls)
+                self.assertTrue(calls[0].endswith(" up -d --quiet-pull flaresolverr"), calls)
+
+    def test_an_env_without_a_solver_stays_on_flaresolverr(self) -> None:
+        self.apply(form(**self.LOGIN))
+        saved = editor.ENV_PATH.read_text()
+        line = f"SOLVER_IMAGE={env_io.BYPARR_IMAGE}\n"
+        self.assertIn(line, saved)
+        for old in ("", "SOLVER_IMAGE=\n"):
+            with self.subTest(old=old):
+                editor.ENV_PATH.write_text(saved.replace(line, old))
+                self.assertEqual(self.solver()[0], env_io.FLARESOLVERR_IMAGE)
+                page = self.client.post("/preview", headers=AUTH,
+                                        data=form(SOLVER_IMAGE=env_io.FLARESOLVERR_IMAGE))
+                self.assertNotIn("Values that will change", page.get_data(as_text=True))
+
+    def test_a_pinned_solver_is_kept_and_no_other_image_taken(self) -> None:
+        pinned = "ghcr.io/thephaseless/byparr:3.2.0"
+        self.apply(form(**self.LOGIN))
+        editor.ENV_PATH.write_text(editor.ENV_PATH.read_text().replace(env_io.BYPARR_IMAGE, pinned))
+        chosen, offered = self.solver()
+        self.assertEqual((chosen, len(offered)), (pinned, 3))
+        page = self.client.post("/preview", data=form(), headers=AUTH)
+        self.assertNotIn("Values that will change", page.get_data(as_text=True))
+        DOCKER_LOG.write_text("")
+        before = self.snapshot()
+        for image in ("evil.example/x:latest", ""):
+            with self.subTest(image=image):
+                values = form(SOLVER_IMAGE=image)
+                page = self.client.post("/preview", data=values, headers=AUTH)
+                self.assert_refused(page, "SOLVER_IMAGE must be one of", before)
+                self.pending(values)
+                self.assert_refused(self.client.post("/apply", headers=AUTH),
+                                    "SOLVER_IMAGE must be one of", before)
+
     def test_download_messages_set_and_remove_the_qbittorrent_program(self) -> None:
         self.apply(form(**self.LOGIN))
         self.assertNotIn("[AutoRun]", QBIT_CONF.read_text())
@@ -647,6 +702,20 @@ class NativeMode(Base):
                 page = self.client.post("/preview", data=form(**change), headers=AUTH)
                 self.assertIn("Review changes", page.get_data(as_text=True))
                 self.assertEqual(len(self.checked), 1, "render.py was not asked")
+
+    def test_switching_the_solver_restarts_only_it(self) -> None:
+        both = [env_io.BYPARR_IMAGE, env_io.FLARESOLVERR_IMAGE]
+        self.old_env()
+        self.assertEqual(self.solver(), (env_io.BYPARR_IMAGE, both))
+        with mock.patch.object(editor.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+            for image in reversed(both):
+                with self.subTest(image=image):
+                    values = form(NOTIFY_EVENTS=["port"], SOLVER_IMAGE=image, **self.LOGIN)
+                    self.client.post("/preview", data=values, headers=AUTH)
+                    self.client.post("/apply", headers=AUTH)
+                    self.assertEqual(self.solver(), (image, both))
+                    self.assertEqual(run.call_args.args[0][2:], ["apply", "flaresolverr"])
 
     def test_notify_settings_restart_nothing(self) -> None:
         self.old_env()

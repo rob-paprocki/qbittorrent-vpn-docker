@@ -119,6 +119,11 @@ Environment variables (all optional; they also pre-fill the wizard):
                               that Discord webhook, comma-separated: port,
                               download, vpn, service; service sends
                               nothing here; empty for none)
+                              TS_SOLVER_IMAGE (what gets Jackett past
+                              Cloudflare's checks:
+                              ghcr.io/thephaseless/byparr:main, for new
+                              installs, or
+                              ghcr.io/flaresolverr/flaresolverr:latest)
                               (CONFIG_PATH and the download paths come from
                               the datasets; Watchtower is not used.)
   TS_SOURCE_DIR=/path         Use this checkout instead of cloning GitHub.

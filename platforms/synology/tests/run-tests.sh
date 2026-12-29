@@ -337,6 +337,16 @@ PY
   check "keys: no secret on any docker command line" bash -c "! grep -qF -e '$WG' -e 'sp ace' $FD/calls.log"
   check "keys: no secret in any DSM API request" bash -c "! grep -qF -e '$WG' -e 'sp ace' $FS/calls.jsonl"
 
+  echo "== SOLVER_IMAGE: missing and set"
+  local byparr=ghcr.io/thephaseless/byparr:main flare=ghcr.io/flaresolverr/flaresolverr:latest
+  check "solver: a new install runs Byparr" test "$(cq .services.flaresolverr.image)" == "$byparr"
+  sed -i '/^SOLVER_IMAGE=/d' "$STACK_DIR/.env"
+  check "solver: .env without the key stays on FlareSolverr" test "$(cq .services.flaresolverr.image)" == "$flare"
+  inst solver-missing -- --unattended
+  check "solver: a re-run does not add the key" bash -c "test $RC -eq 0 && ! grep -q '^SOLVER_IMAGE=' $STACK_DIR/.env"
+  inst solver-set TS_SOLVER_IMAGE="$byparr" -- --unattended
+  check "solver: TS_SOLVER_IMAGE is stored and used" test "$RC$(cq .services.flaresolverr.image)" == "0$byparr"
+
   echo "== NOTIFY_EVENTS: missing, empty and set"
   check "events: a new .env has port" envfile_has "NOTIFY_EVENTS=port"
   sed -i '/^NOTIFY_EVENTS=/d' "$STACK_DIR/.env"

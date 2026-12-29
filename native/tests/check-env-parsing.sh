@@ -287,6 +287,53 @@ else
   printf '        %s\n' "$out"
 fi
 
+# --- 4. The Cloudflare solver -----------------------------------------------
+echo "== SOLVER_IMAGE in a native install"
+if out=$(python3 -I -B - "$REPO" "$WORK" <<'PY' 2>&1
+import os, re, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+repo, work = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path[:0] = [str(repo / "native" / "lib"), str(repo / "scripts" / "env-editor")]
+import env_io, render
+
+env = work / "solver.env"
+def solver(line, machine="x86_64"):
+    env.write_text("TZ=UTC\n" + line)
+    with mock.patch.object(os, "uname", return_value=SimpleNamespace(machine=machine)):
+        return render._solver(render.load_env(repo, env)[0])
+
+B, F = env_io.BYPARR_IMAGE, env_io.FLARESOLVERR_IMAGE
+cases = [("", "flaresolverr"),                    # an .env from before the key
+         ("SOLVER_IMAGE=\n", "flaresolverr"),     # empty: as in compose.yaml
+         (f"SOLVER_IMAGE={B}\n", "byparr"), (f"SOLVER_IMAGE={F}\n", "flaresolverr"),
+         ("SOLVER_IMAGE=registry:5000/x/byparr@sha256:ab\n", "byparr")]
+for line, want in cases:
+    assert solver(line) == want, (line, solver(line))
+assert solver(f"SOLVER_IMAGE={B}\n", "aarch64") == "flaresolverr", "Byparr on arm64"
+for image in ("evil.example/x:latest", "byparr-evil", "byparr/other"):
+    try:
+        solver(f"SOLVER_IMAGE={image}\n")
+        sys.exit(f"{image} was accepted")
+    except render.ConfigError as exc:
+        assert image in str(exc), exc
+
+# The lock file names the uv.lock it was made from, and every package in it
+# has a hash.
+lock = (repo / "native" / "locks" / "byparr.txt").read_text()
+assert len(re.findall(r"(?m)^# uv\.lock sha256: [0-9a-f]{64}$", lock)) == 1, "no uv.lock sha256"
+packages = re.split(r"(?m)^(?=[a-z])", lock)[1:]
+assert packages and all("--hash=sha256:" in p for p in packages), "a package without a hash"
+print(f"{len(cases) + 4} images, {len(packages)} locked packages")
+PY
+); then
+  ok "a missing or empty key is FlareSolverr, arm64 too, another image is refused, the lock file is complete ($out)"
+else
+  bad "Cloudflare solver checks:"
+  printf '        %s\n' "$out"
+fi
+
 echo
 if [[ "$FAIL" == 0 ]]; then echo "All checks passed."; else echo "Some checks FAILED."; fi
 exit "$FAIL"

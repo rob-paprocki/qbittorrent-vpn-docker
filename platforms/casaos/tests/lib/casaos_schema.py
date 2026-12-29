@@ -118,7 +118,9 @@ def check_service(name, svc, services, errors):
                 not (services[dep] or {}).get("healthcheck"):
             errors.append(f"{w}.depends_on.{dep}: service_healthy but {dep} has no healthcheck")
     hc = svc.get("healthcheck")
-    if hc is not None and (not isinstance(hc.get("test"), list) or hc["test"][:1] not in (["CMD"], ["CMD-SHELL"])):
+    # CasaOS reads the file with compose-go, so {disable: true} is fine too.
+    if hc is not None and hc != {"disable": True} and (
+            not isinstance(hc.get("test"), list) or hc["test"][:1] not in (["CMD"], ["CMD-SHELL"])):
         errors.append(f"{w}.healthcheck.test: must be a CMD list")
     x = svc.get("x-casaos")
     if x is not None:

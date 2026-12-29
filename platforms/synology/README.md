@@ -238,6 +238,7 @@ All variables are listed by `install.sh --help`: `TS_STACK_DIR`, `TS_DOWNLOADS`,
 - The web `.env` editor does not run on DSM's built-in Python (see Changing settings).
 - `QBIT_WEBUI_PORT` is the same number on the NAS and inside the stack (qBittorrent's web UI refuses a request for another port), so it cannot be 8000, 8191, 9117 or 9999, which are used inside Gluetun's network. The installer and `--apply` refuse those, and two web UIs on the same port.
 - No Discord webhook is set by default (the `.env.example` placeholder becomes empty). Give one with `TS_SCRIPT_NOTIFY_URL_FILE=/root/webhook.txt` (a `chmod 600` file) or put it in `.env` as `SCRIPT_NOTIFY_URL`. `NOTIFY_EVENTS` (`TS_NOTIFY_EVENTS`) picks which messages to send ([names](../docker/README.md#discord-messages)).
+- An install from before `SOLVER_IMAGE` keeps FlareSolverr, which fails Cloudflare's checks. Run the installer again with `TS_SOLVER_IMAGE=ghcr.io/thephaseless/byparr:main` to switch ([the choices](../docker/README.md#the-cloudflare-solver)).
 
 ## What was tested, and what was not
 

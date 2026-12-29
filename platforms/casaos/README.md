@@ -217,6 +217,7 @@ TS_WIREGUARD_PRIVATE_KEY_FILE=/root/wg.key TS_WIREGUARD_ADDRESSES=198.51.100.2/3
 | `TS_WATCHTOWER` | `0` | `1` turns on Watchtower. |
 | `TS_WIREGUARD_PRIVATE_KEY_FILE`, `TS_OPENVPN_PASSWORD_FILE`, `TS_QBITTORRENT_PASSWORD_FILE`, `TS_SCRIPT_NOTIFY_URL_FILE` | | Secrets: the first line of each file (chmod 600 it). |
 | `TS_NOTIFY_EVENTS` | `port` | Which messages go to the Discord webhook ([names](../docker/README.md#discord-messages)). Empty for none. |
+| `TS_SOLVER_IMAGE` | `ghcr.io/thephaseless/byparr:main` | What gets Jackett past Cloudflare's checks ([the choices](../docker/README.md#the-cloudflare-solver)). An older install keeps FlareSolverr until you set this. |
 | `TS_SOURCE_DIR` | | Use this local checkout instead of downloading (how the tests run). |
 | `TS_REF`, `TS_REPO_URL` | `main`, this repo | Branch or tag, or a fork. `--update` remembers both. |
 | `TS_CASAOS_API` | found automatically | app-management's address, e.g. `http://127.0.0.1:12345`, if it cannot be found. Must be on this machine. |

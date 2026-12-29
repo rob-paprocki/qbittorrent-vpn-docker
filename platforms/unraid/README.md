@@ -129,6 +129,7 @@ The Compose Manager entry is removed the way Compose Manager's own *Delete Stack
 | `TS_QBIT_WEBUI_PORT`, `TS_JACKETT_PORT`, `TS_FLARESOLVERR_PORT`, `TS_FILEBROWSER_PORT` | Ports on the Unraid server (defaults 8090, 9117, 8191, 8081). They must all differ; see [Limitations](#limitations-and-notes) for the few qBittorrent cannot use. |
 | `TS_WIREGUARD_PRIVATE_KEY_FILE`, `TS_OPENVPN_PASSWORD_FILE`, `TS_QBITTORRENT_PASSWORD_FILE`, `TS_SCRIPT_NOTIFY_URL_FILE` | Secrets, read from the first line of a file (`chmod 600` it). The qBittorrent password is also FileBrowser's. The last one is the Discord webhook for the stack's messages; without it there is none (the `.env.example` placeholder becomes empty). Secrets are never taken from the command line, where they would end up in your shell history. |
 | `TS_NOTIFY_EVENTS` | Which messages go to the Discord webhook ([names](../docker/README.md#discord-messages)). Default `port`; empty for none. |
+| `TS_SOLVER_IMAGE` | What gets Jackett past Cloudflare's checks ([the choices](../docker/README.md#the-cloudflare-solver)). An older install keeps FlareSolverr until you set this. |
 | `TS_SOURCE_DIR=/path` | Use a local checkout instead of downloading (how it is tested). |
 | `TS_REF=main`, `TS_REPO_URL` | Branch or tag, or a fork. |
 | `TS_FORCE=1` | Take over an existing Compose Manager stack called `torrent-stack` that points somewhere else. |

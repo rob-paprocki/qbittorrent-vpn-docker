@@ -36,7 +36,7 @@ Service names are the same as in `compose.yaml`: `gluetun`, `qbittorrent`,
 ## What `install` does, step by step
 
 1. Checks it is on Debian 13 with systemd, amd64 or arm64, and that `/dev/net/tun` exists.
-2. Installs the Debian packages it needs (`nftables`, `iptables`, `openvpn`, `python3-venv`, `libicu76` for Jackett, `chromium` + `chromium-driver` + `xvfb` for FlareSolverr, and a few basics).
+2. Installs the Debian packages it needs (`nftables`, `iptables`, `openvpn`, `python3-venv`, `libicu76` for Jackett, `chromium` + `chromium-driver` + `xvfb` for FlareSolverr, Firefox's libraries and some fonts for Byparr, and a few basics).
 3. Creates `.env` from `.env.example` if there is none. Any `.env` key passed as an environment variable is written in, e.g. `TZ=Europe/Berlin PUID=1000 bash native/install.sh install`. This happens only on the first install.
 4. Creates two users: `torrent` with uid/gid `PUID`/`PGID` (runs the apps) and a system user `gluetun` (OpenVPN drops to it; it must not be the `torrent` user, or the kill switch would block the VPN itself).
 5. Creates the folders and gives the app config folders to `torrent`.
@@ -68,7 +68,7 @@ configure the stack.
 | `/opt/torrent-stack` | This repo. Its `.env` is the single source of truth, the same file the Docker stack uses. |
 | `/opt/torrent-stack/configs/<app>` | App data, as in Docker (`CONFIG_PATH`; a relative path is relative to `/opt/torrent-stack`). |
 | `/opt/torrent-stack/downloads` | Downloads (`DOWNLOADS_PATH`, `INCOMPLETE_DOWNLOADS`). |
-| `/usr/local/lib/torrent-stack/` | Installed programs: `gluetun/`, `qbittorrent/`, `vuetorrent/`, `jackett/`, `flaresolverr/`, `filebrowser/`. |
+| `/usr/local/lib/torrent-stack/` | Installed programs: `gluetun/`, `qbittorrent/`, `vuetorrent/`, `jackett/`, `flaresolverr/`, `byparr/`, `filebrowser/`. |
 | `/etc/torrent-stack/` | Files rendered from `.env`. Do not edit: change `.env` and run `apply`. `gluetun.env`, `filebrowser-admin.pw` and `notify.json` (the Discord webhook) hold secrets and are root-only (0600). |
 | `/etc/torrent-stack/gluetun.local.env` | Optional, yours: extra Gluetun settings, loaded last. Never written by the installer; kept by `uninstall`, deleted by `uninstall --purge`. |
 | `/etc/torrent-stack/killswitch.nft` | The kill switch rules. |
@@ -92,7 +92,7 @@ configure the stack.
 | `torrent-gluetun` | root | control 127.0.0.1:8000, health 127.0.0.1:9999 | VPN settings filled in |
 | `torrent-qbittorrent` | torrent | `QBIT_WEBUI_PORT` (VueTorrent UI) | VPN settings filled in |
 | `torrent-jackett` | torrent | `JACKETT_PORT` | VPN settings filled in |
-| `torrent-flaresolverr` | torrent | `FLARESOLVERR_PORT` | VPN settings filled in |
+| `torrent-flaresolverr` (Byparr or FlareSolverr) | torrent | `FLARESOLVERR_PORT` | VPN settings filled in |
 | `torrent-filebrowser` | torrent | `FILEBROWSER_PORT` | always |
 | `torrent-env-editor` | root | 9191 | always |
 | `torrent-notify` | root (oneshot) | none | there is a Discord message to send |
@@ -141,9 +141,11 @@ Versions are pinned in `native/versions.env`, one line per component:
 - Gluetun: release tag and the commit it must point at, plus the Go toolchain version and sha256.
 - qBittorrent-nox (userdocs static build), VueTorrent, Jackett, FileBrowser Quantum: release tag plus the sha256 of each download, per architecture.
 - FlareSolverr: release tag and commit (it runs from source, see below).
+- Byparr: a commit, plus the version, build and sha256 of the Python it runs on.
 - The qBittorrent Jackett search plugin: a commit and its sha256.
 - Python packages, in `native/locks/`: `env-editor.txt` (the env-editor),
-  `flaresolverr.txt` (FlareSolverr's packages, dependencies included) and
+  `flaresolverr.txt` and `byparr.txt` (the packages of the two Cloudflare
+  solvers, dependencies included) and
   `build-tools.txt` (setuptools, to build the one FlareSolverr package that
   ships only as source). Each line has an exact version and the sha256 of
   every file pip may use; pip is run with `--require-hashes --no-deps`.
@@ -164,11 +166,15 @@ To update a component:
    # env-editor
    /tmp/lock/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras \
        --no-header --output-file native/locks/env-editor.txt scripts/env-editor/requirements.txt
+   # Byparr: in a checkout of the new commit, any machine with uv
+   uv export --frozen --no-dev --no-emit-project --format requirements-txt
+   sha256sum uv.lock      # goes into the comment block of byparr.txt
    ```
 
    Keep the comment block at the top of each file. `install`/`update` stop
    with a clear message if FlareSolverr's own pins are missing from
-   `flaresolverr.txt`, so a forgotten lock file cannot slip through.
+   `flaresolverr.txt`, or if `byparr.txt` names another `uv.lock` than
+   Byparr's, so a forgotten lock file cannot slip through.
 3. Commit, then in the container: `bash /opt/torrent-stack/native/install.sh self-update`.
 
 `update` compares each pin (and each lock file) with what is recorded in
@@ -572,6 +578,18 @@ the VPN.
   changes that path to `/usr/local/lib/torrent-stack/flaresolverr/chromedriver`
   (checked, like the Gluetun change). `native/lib/flaresolverr-prestart.sh`
   refreshes that copy whenever apt updates chromium.
+- **Byparr**: run from source at a pinned commit, on a Python 3.15 of its own
+  (Debian 13 has 3.13), with its packages from `native/locks/byparr.txt`.
+  Its browser is a patched Firefox, downloaded during the install and checked
+  against the sha256 in one of those packages. `SOLVER_IMAGE` in `.env` says
+  which solver `torrent-flaresolverr` runs. A native install reads only the
+  name in it, not the tag. Both are installed, so switching is a restart.
+  Byparr keeps a GeoIP database and certificate lists in
+  `configs/flaresolverr/cache/` (160 MB) and updates them itself, through the
+  VPN. The install downloads the first copy; those files have no pin here.
+  `native/lib/byparr-start.sh` waits up to a minute for the VPN before it
+  starts Byparr, which sets the browser's time zone from the public IP.
+  On arm64 only FlareSolverr is installed and runs.
 - **FileBrowser Quantum**: the release binary, sharing only the downloads
   folder. The admin user is always `admin`, with password `QBITTORRENT_PASSWORD`,
   or the env-editor's first-run password while `QBITTORRENT_USER` or
@@ -866,6 +884,13 @@ local git server; details in those READMEs):
 - qBittorrent 5.3 logins through an Incus proxy device whose host port is
   the container port (204), and refused (401) when the Host header names
   another port.
+- Byparr (2026-12-29), in an unprivileged container that the Proxmox script
+  made with its default answers: `torrent-flaresolverr`, with the kill switch
+  opened for the test because there was no VPN, passed Cloudflare's check on
+  a demo page 4 of 4 times. The first try after an install took 15 s and memory
+  peaked at 1.1 GB. With the kill switch as shipped, none of its packets left
+  the container. Switching solvers in the env-editor took 6 to 7 s each way
+  and did not restart Jackett or qBittorrent.
 
 Not tested:
 
@@ -880,6 +905,7 @@ Not tested:
   `/etc/resolv.conf` case was imitated in Incus, not tested on Proxmox.
 - IPv6: the sandbox kernel has no IPv6 at all, so neither the sysctl nor the
   IPv6 kill switch rules were exercised.
+- Byparr through a VPN in a native install, on a real indexer.
 - arm64: the arm64 checksums are pinned and the lock files list arm64 wheels,
   but nothing was run on arm64.
 - FlareSolverr solving a real Cloudflare challenge (it has no internet without

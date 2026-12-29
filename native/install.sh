@@ -62,7 +62,7 @@ COMPONENTS=(gluetun qbittorrent vuetorrent jackett flaresolverr filebrowser env-
 # Bump a recipe number when the way a component is installed changes, so
 # `update` reinstalls it even though its version pin did not change.
 declare -A RECIPE=([gluetun]=1 [qbittorrent]=1 [vuetorrent]=1 [jackett]=1
-                   [flaresolverr]=2 [filebrowser]=1 [env-editor]=2)
+                   [flaresolverr]=2 [byparr]=1 [filebrowser]=1 [env-editor]=2)
 
 # Debian packages. --no-install-recommends keeps chromium lean, as in
 # FlareSolverr's own Docker image.
@@ -73,6 +73,19 @@ PACKAGES=(
     python3 python3-venv         # env-editor and FlareSolverr
     libicu76                     # Jackett (.NET) needs ICU
     chromium chromium-common chromium-driver xvfb xauth  # FlareSolverr
+)
+# For Byparr's Firefox: what Playwright's `install-deps firefox` installs on
+# Debian 13. The fonts matter too, a check can notice a browser without any.
+BYPARR_PACKAGES=(
+    fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation
+    fonts-noto-color-emoji fonts-tlwg-loma-otf fonts-unifont
+    fonts-wqy-zenhei xfonts-scalable
+    libasound2t64 libatk1.0-0t64 libavcodec61 libcairo-gobject2 libcairo2
+    libdbus-1-3 libdbus-glib-1-2 libfontconfig1 libfreetype6
+    libgdk-pixbuf-2.0-0 libglib2.0-0t64 libgtk-3-0t64 libharfbuzz0b
+    libpango-1.0-0 libpangocairo-1.0-0 libx11-6 libx11-xcb1 libxcb-shm0
+    libxcb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3
+    libxi6 libxrandr2 libxrender1 libxtst6
 )
 
 # ---------------------------------------------------------------------------
@@ -183,6 +196,13 @@ check_platform() {
         amd64|arm64) ;;
         *) die "unsupported architecture $ARCH (amd64 and arm64 only)" ;;
     esac
+    # Both Cloudflare solvers are installed, so that switching (SOLVER_IMAGE)
+    # is only a restart. Byparr on arm64 needs another browser build, which
+    # was never tried here: there render.py runs FlareSolverr.
+    if [[ "$ARCH" == amd64 ]]; then
+        COMPONENTS+=(byparr)
+        PACKAGES+=("${BYPARR_PACKAGES[@]}")
+    fi
     if [[ ! -c /dev/net/tun ]]; then
         msg_warn "/dev/net/tun is missing: Gluetun cannot create the VPN tunnel. Pass the tun device into the container (the platform host scripts do this)."
     elif ! { exec 3<>/dev/net/tun; } 2>/dev/null; then
@@ -251,6 +271,15 @@ git_fetch() {
         || die "git clone failed: $repo $tag"
     head="$(git -C "$dest" rev-parse HEAD)"
     [[ "$head" == "$commit" ]] || die "$repo tag $tag is $head, versions.env pins $commit; refusing to build it"
+}
+
+# git_fetch_commit REPO COMMIT DEST: the same for a commit without a tag.
+git_fetch_commit() {
+    local repo="$1" commit="$2" dest="$3"
+    git -c init.defaultBranch=main init --quiet "$dest"
+    git -C "$dest" fetch --quiet --depth 1 "$repo" "$commit" || die "git fetch failed: $repo $commit"
+    git -C "$dest" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    [[ "$(git -C "$dest" rev-parse HEAD)" == "$commit" ]] || die "$repo did not return commit $commit; refusing to use it"
 }
 
 # replace_exact FILE OLD NEW COUNT: literal text replacement that must hit
@@ -330,7 +359,7 @@ load_settings() {
     done < <(printf '%s' "$RENDER_OUT" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
-for k in ("puid", "pgid", "tz", "config_root", "downloads_root", "incomplete_root"):
+for k in ("puid", "pgid", "tz", "solver", "config_root", "downloads_root", "incomplete_root"):
     print(f"{k}={d[k]}")
 for k, v in d["ports"].items():
     print(f"port_{k}={v}")
@@ -538,6 +567,7 @@ fingerprint() {
         vuetorrent)   echo "$(pin VUETORRENT_VERSION) $(pin VUETORRENT_SHA256) $r" ;;
         jackett)      echo "$(pin JACKETT_VERSION) $(pin_arch JACKETT_SHA256) $r" ;;
         flaresolverr) echo "$(pin FLARESOLVERR_VERSION) $(pin FLARESOLVERR_COMMIT) lock-$(sha "$LOCKS/flaresolverr.txt")-$(sha "$LOCKS/build-tools.txt") $r" ;;
+        byparr)       echo "$(pin BYPARR_COMMIT | cut -c1-7) $(pin BYPARR_COMMIT) py$(pin PYTHON_VERSION)+$(pin PYTHON_BUILD) lock-$(sha "$LOCKS/byparr.txt") $r" ;;
         filebrowser)  echo "$(pin FILEBROWSER_VERSION) $(pin_arch FILEBROWSER_SHA256) $r" ;;
         env-editor)
             # The env-editor ships with this repo: its "version" is a hash of
@@ -553,6 +583,7 @@ component_present() {
         vuetorrent)   [[ -f "$LIB/vuetorrent/public/index.html" ]] ;;
         jackett)      [[ -x "$LIB/jackett/jackett" ]] ;;
         flaresolverr) [[ -x "$LIB/flaresolverr/venv/bin/python" && -f "$LIB/flaresolverr/src/flaresolverr.py" ]] ;;
+        byparr)       [[ -x "$LIB/byparr/python/bin/python3" && -f "$LIB/byparr/app/main.py" && -d "$LIB/byparr/engine" ]] ;;
         filebrowser)  [[ -x "$LIB/filebrowser/filebrowser" ]] ;;
         env-editor)   ! venv_needs_build ;;
     esac
@@ -570,6 +601,8 @@ needs_install() {
 service_of() {
     case "$1" in
         vuetorrent) echo "" ;;   # static files, served fresh on each request
+        flaresolverr|byparr)     # one unit; only the one it runs matters
+            if [[ "$1" == "${S[solver]}" ]]; then echo flaresolverr; fi ;;
         *) echo "$1" ;;
     esac
 }
@@ -678,6 +711,38 @@ stage_flaresolverr() {
     "$out/venv/bin/python" -m pip install "${PIP_OPTS[@]}" --no-build-isolation \
         -r "$LOCKS/flaresolverr.txt" || die "pip install for FlareSolverr failed"
     chown -R root:root "$out"
+    cleanup_build
+}
+
+stage_byparr() {
+    local out="$STAGE/byparr" py want
+    BUILD="$(mktemp -d /var/tmp/torrent-stack-build.XXXXXX)"
+    msg_info "Installing Byparr $(pin BYPARR_COMMIT | cut -c1-7) from source (with its own Python and Firefox, 1.3 GB)"
+    git_fetch_commit https://github.com/ThePhaseless/Byparr "$(pin BYPARR_COMMIT)" "$BUILD/src"
+    want="$(sed -n 's/^# uv.lock sha256: //p' "$LOCKS/byparr.txt")"
+    [[ "$(sha256sum "$BUILD/src/uv.lock" | cut -d' ' -f1)" == "$want" ]] \
+        || die "native/locks/byparr.txt does not match Byparr $(pin BYPARR_COMMIT)'s uv.lock; regenerate it (native/README.md, 'How update works')"
+    mkdir -p "$out/app"
+    cp -a "$BUILD/src/src" "$BUILD/src/main.py" "$BUILD/src/LICENSE" "$out/app/"
+    # This Python runs from any folder, so its packages go straight into it: a
+    # venv would keep the path of the staging folder.
+    fetch "https://github.com/astral-sh/python-build-standalone/releases/download/$(pin PYTHON_BUILD)/cpython-$(pin PYTHON_VERSION)%2B$(pin PYTHON_BUILD)-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
+        "$BUILD/python.tar.gz" "$(pin_arch PYTHON_SHA256)"
+    tar -C "$out" --no-same-owner -xzf "$BUILD/python.tar.gz"
+    py="$out/python/bin/python3"
+    "$py" -m pip install "${PIP_OPTS[@]}" --root-user-action=ignore --only-binary=:all: \
+        -r "$LOCKS/byparr.txt" || die "pip install for Byparr failed"
+    # Playwright's own Node.js and browser scripts: Byparr does not use them
+    # (its Dockerfile deletes them too).
+    rm -rf "$out"/python/lib/python3.*/site-packages/playwright/driver
+    # The Firefox build. invisible-core, pinned in the lock file, holds its
+    # sha256 and refuses another file. The cache (GeoIP database, certificate
+    # lists) is what lib/byparr-start.sh starts a new install with.
+    INVISIBLE_PLAYWRIGHT_ENGINE_DIR="$out/engine" XDG_CACHE_HOME="$out/cache" HOME="$BUILD" \
+        "$py" -m invisible_playwright fetch > "$BUILD/fetch.log" 2>&1 \
+        || { tail -n 15 "$BUILD/fetch.log" >&2; die "Byparr's browser could not be downloaded (last lines above)"; }
+    chown -R root:root "$out"
+    chmod -R u=rwX,go=rX "$out"
     cleanup_build
 }
 
@@ -1067,7 +1132,7 @@ install_summary() {
         echo "  FileBrowser:            http://$ip:${S[port_filebrowser]}"
         echo "  qBittorrent (VueTorrent): http://$ip:${S[port_qbittorrent]}"
         echo "  Jackett:                http://$ip:${S[port_jackett]}"
-        echo "  FlareSolverr:           http://$ip:${S[port_flaresolverr]}"
+        echo "  Cloudflare solver:      http://$ip:${S[port_flaresolverr]}"
     fi
     gate_note
 }
@@ -1262,6 +1327,9 @@ cmd_status_lines() {
         state="$(systemctl is-active "torrent-$svc" 2>/dev/null || true)"
         version="$(cut -d' ' -f1 "$STATE/components/$svc" 2>/dev/null || echo "?")"
         note=""
+        if [[ "$svc" == flaresolverr ]] && grep -q '^ExecStart=.*/byparr/' "$UNIT_DIR/torrent-flaresolverr.service" 2>/dev/null; then
+            version="Byparr $(cut -d' ' -f1 "$STATE/components/byparr" 2>/dev/null || echo "?")"
+        fi
         if [[ " ${GATED[*]} " == *" $svc "* && ! -e "$ETC/vpn-configured" ]]; then
             note=" (waiting for VPN settings in .env)"
         fi
@@ -1416,6 +1484,7 @@ cmd_pins() {
     for a in amd64 arm64; do
         _sum "GO_SHA256_${a^^}" "https://go.dev/dl/go$(pin GO_VERSION).linux-$a.tar.gz"
     done
+    _sum PYTHON_SHA256_AMD64 "https://github.com/astral-sh/python-build-standalone/releases/download/$(pin PYTHON_BUILD)/cpython-$(pin PYTHON_VERSION)%2B$(pin PYTHON_BUILD)-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
     _sum QBITTORRENT_SHA256_AMD64 "https://github.com/userdocs/qbittorrent-nox-static/releases/download/$(pin QBITTORRENT_RELEASE)/x86_64-qbittorrent-nox"
     _sum QBITTORRENT_SHA256_ARM64 "https://github.com/userdocs/qbittorrent-nox-static/releases/download/$(pin QBITTORRENT_RELEASE)/aarch64-qbittorrent-nox"
     _sum VUETORRENT_SHA256 "https://github.com/VueTorrent/VueTorrent/releases/download/$(pin VUETORRENT_VERSION)/vuetorrent.zip"

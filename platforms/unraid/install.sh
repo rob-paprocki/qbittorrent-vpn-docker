@@ -201,6 +201,9 @@ Environment variables (all optional; they also pre-fill the questions):
   TS_NOTIFY_EVENTS=port      Which messages go to that webhook, comma-separated:
                              port, download, vpn, service (service sends
                              nothing here); empty for none.
+  TS_SOLVER_IMAGE=IMAGE      What gets Jackett past Cloudflare's checks:
+                             ghcr.io/thephaseless/byparr:main (new installs)
+                             or ghcr.io/flaresolverr/flaresolverr:latest.
   TS_SOURCE_DIR=/path        Copy this local checkout instead of downloading.
   TS_REF=main                Branch or tag to download.  TS_REPO_URL  for a fork.
   TS_FORCE=1                 Take over an existing Compose Manager stack named
@@ -1012,6 +1015,7 @@ wizard() {
   # Only when given: an existing .env keeps its value, or stays without one
   # (compose.yaml reads that as "port").
   if [[ -n "${TS_NOTIFY_EVENTS+x}" ]]; then set_setting NOTIFY_EVENTS "$TS_NOTIFY_EVENTS"; fi
+  if [[ -n "${TS_SOLVER_IMAGE:-}" ]]; then set_setting SOLVER_IMAGE "$TS_SOLVER_IMAGE"; fi
 
   # Paths, ids, time zone; Watchtower stays off (Compose Manager updates the
   # images, see README).

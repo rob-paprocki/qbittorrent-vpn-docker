@@ -42,6 +42,9 @@ RESTART_MAP: dict[str, list[str]] = {
     "VPN_PORT_FORWARDING": ["gluetun+"],
     "SERVER_COUNTRIES": ["gluetun+"],
 
+    # The image of the flaresolverr service (Byparr runs under that name too)
+    "SOLVER_IMAGE": ["flaresolverr"],
+
     # Ports, qBit's port is published by gluetun, so changing it rotates both
     "QBIT_WEBUI_PORT": ["gluetun+"],
     "JACKETT_PORT": ["gluetun", "jackett"],

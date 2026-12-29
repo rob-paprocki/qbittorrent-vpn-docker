@@ -274,13 +274,32 @@ There is no message at the moment the VPN drops, because nothing can leave the c
 
 Only Gluetun's `:latest` image can do this, which is what the stack uses. The numbered releases, up to v3.41.3, can't. If you pinned one, it ignores the setting and you get no VPN messages.
 
+### The Cloudflare solver
+
+Some indexers sit behind a Cloudflare check that Jackett can't pass by itself. A second app opens the page in a real browser and hands Jackett the cookie. The stack runs one of two:
+
+| `SOLVER_IMAGE` | |
+|---|---|
+| `ghcr.io/thephaseless/byparr:main` | [Byparr](https://github.com/ThePhaseless/Byparr). New installs use it. |
+| `ghcr.io/flaresolverr/flaresolverr:latest` | [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr). Installs from before this setting keep it until you switch. |
+
+FlareSolverr 3.5.2 has failed Cloudflare's check since December 2026 ([its issue](https://github.com/FlareSolverr/FlareSolverr/issues/1835)). To switch, open the env-editor, pick the other one under **Cloudflare solver** and press **Apply**. By hand, change `SOLVER_IMAGE` in `.env` and run `docker compose up -d flaresolverr`. The VPN and the other apps keep running, and Jackett needs no change.
+
+Things to know:
+
+* **The service is called `flaresolverr` either way**, on port 8191, and Jackett's setting is still named "FlareSolverr API URL". Both apps answer the same requests.
+* **`:main` is Byparr's development build.** The last release, 3.1.1, leaves browsers running after a failed check, and they add up until the memory is full ([its issue](https://github.com/ThePhaseless/Byparr/issues/462)). That's fixed in `:main`. The price is that an image update can bring an untested change.
+* **It gets 2 GB of memory at most** (`mem_limit` in `compose.yaml`). In our tests one solve needed up to 1.6 GB and two at once 1.8 GB. If your Docker dashboard reports that `flaresolverr` ran out of memory, `docker compose restart flaresolverr` clears it.
+* **Don't point a monitor at `/health` of Byparr 3.1.1.** That release opens a whole browser for every such request.
+* **Native installs have the same menu**, and run the program itself instead of an image ([native/README.md](../../native/README.md#the-other-components)).
+
 ### Ports inside and outside the stack
 
 qBittorrent, Jackett and FlareSolverr share Gluetun's network, so their ports are published on the `gluetun` service. Each `.env` key below is the port on the host, then what `compose.yaml` publishes:
 
 * **`QBIT_WEBUI_PORT`**, published as `QBIT_WEBUI_PORT:QBIT_WEBUI_PORT`. qBittorrent listens on `QBIT_WEBUI_PORT` itself. Its web UI rejects a request whose `Host` header names another port, so both sides must be the same number.
 * **`JACKETT_PORT`**, published as `JACKETT_PORT:9117`. Jackett always listens on 9117.
-* **`FLARESOLVERR_PORT`**, published as `FLARESOLVERR_PORT:8191`. FlareSolverr always listens on 8191.
+* **`FLARESOLVERR_PORT`**, published as `FLARESOLVERR_PORT:8191`. The Cloudflare solver always listens on 8191.
 * **`FILEBROWSER_PORT`**, published as `FILEBROWSER_PORT:80` on FileBrowser's own container, which has its own network.
 
 So `JACKETT_PORT` and `FLARESOLVERR_PORT` only choose the port on the host, for your browser and other machines. Inside the stack the apps always talk to `127.0.0.1:9117` (qBittorrent's search plugin) and `127.0.0.1:8191` (Jackett's FlareSolverr URL). `QBIT_WEBUI_PORT` must not be 9117, 8191, 8000 or 9999, which Jackett, FlareSolverr and Gluetun's control and health servers already use inside that shared network. In native mode the apps listen on the `.env` ports themselves (see [native/README.md](../../native/README.md)).

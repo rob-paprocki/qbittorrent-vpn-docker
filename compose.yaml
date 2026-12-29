@@ -70,12 +70,31 @@ services:
     labels:
       - "com.centurylinklabs.watchtower.scope=torrent-stack"
 
-  # Cloudflare challenge solver for Jackett.
+  # Cloudflare challenge solver for Jackett: Byparr or FlareSolverr, whichever
+  # image SOLVER_IMAGE names. Both answer the same API on port 8191, so the
+  # service keeps its name and Jackett its settings. Without SOLVER_IMAGE (an
+  # .env from before that key) it is FlareSolverr.
   flaresolverr:
-    image: ghcr.io/flaresolverr/flaresolverr:latest
+    image: ${SOLVER_IMAGE:-ghcr.io/flaresolverr/flaresolverr:latest}
     environment:
       TZ: ${TZ}
       LOG_LEVEL: info
+      # Only Byparr reads these two. Its Firefox sends Mozilla usage data
+      # unless told not to, and every browser takes up to 1 GB of memory.
+      # Jackett never asks for more than one at a time.
+      BROWSER_TELEMETRY: "false"
+      MAX_CONCURRENT_BROWSERS: "2"
+    # A browser can run out of Docker's default of 64 MB. Byparr's own
+    # compose.yaml sets this too; it is a limit, not memory put aside.
+    shm_size: 1gb
+    # Browsers that are left behind stop here instead of filling the host.
+    # Without the second line they would push the host into swap first.
+    mem_limit: 2g
+    memswap_limit: 2g
+    # Byparr's image checks itself only every 15 minutes, so it would show as
+    # "starting" for that long after every start.
+    healthcheck:
+      disable: true
     volumes:
       - ${CONFIG_PATH}/flaresolverr:/config
     network_mode: service:gluetun

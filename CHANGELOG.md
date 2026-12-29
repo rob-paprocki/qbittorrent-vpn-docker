@@ -10,6 +10,18 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-29
+**Upgrading:** stop the env-editor, run `git pull` in the stack folder and start the editor again. You keep FlareSolverr until you switch: open the editor, set **Solver** to Byparr and press **Apply**. The first switch downloads about 2 GB. Native installs: update as usual, then switch in the same menu. The update downloads Byparr and takes about 2 GB of the container's disk.
+
+### Added
+
+- You can choose what gets Jackett past Cloudflare's checks: Byparr or FlareSolverr, under **Cloudflare solver** in the env-editor (`SOLVER_IMAGE` in `.env`). FlareSolverr has failed the current check since December 2026, so sites like RuTracker.org and 1337x couldn't be added or searched. Switching back is the same menu. The CasaOS, Synology, TrueNAS and Unraid installers take `TS_SOLVER_IMAGE`. Native installs (Proxmox VE, Incus) have the same menu and now come with both; on arm64 they still run FlareSolverr.
+
+### Changed
+
+- New installs start with Byparr, in its development build: the last release leaves browsers running after a failed check.
+- The solver gets at most 2 GB of memory, so browsers left behind can't fill the host or the container.
+
 ## [4.3.2] - 2026-12-29
 **Upgrading:** to get the fix, stop the env-editor, run `git pull` in the stack folder and start the editor again. The apps keep running.
 

@@ -1,6 +1,6 @@
 # Incus installer
 
-`platforms/incus/install.sh` sets up the whole torrent stack in one Incus **system container**: Gluetun (VPN), qBittorrent with VueTorrent, Jackett, FlareSolverr, FileBrowser and the env-editor, all as systemd services inside one Debian 13 container. You run one command, answer a few questions (or none), and open the env-editor in a browser to enter your VPN details.
+`platforms/incus/install.sh` sets up the whole torrent stack in one Incus **system container**: Gluetun (VPN), qBittorrent with VueTorrent, Jackett, a Cloudflare solver ([Byparr or FlareSolverr](../docker/README.md#the-cloudflare-solver)), FileBrowser and the env-editor, all as systemd services inside one Debian 13 container. You run one command, answer a few questions (or none), and open the env-editor in a browser to enter your VPN details.
 
 It runs wherever the `incus` command can manage your Incus server: on the Incus host itself, or on another computer whose `incus` client is set up for that server (see [Remote Incus servers](#remote-incus-servers)).
 
@@ -25,7 +25,7 @@ The VPN kill switch, the services and their configuration are the job of `native
 * **`/dev/net/tun` on the Incus host** (present on practically every Linux system).
 * **A VPN provider with port forwarding** that Gluetun supports (ProtonVPN, PIA, Perfect Privacy, PrivateVPN). See the main [README](../../README.md#prerequisites).
 * Optional: **`whiptail`** for the wizard (`apt install whiptail` on Debian/Ubuntu, `newt` on Arch/Fedora). Without it, or without a terminal, the script uses the `TS_*` settings below and their defaults.
-* Room for the container: plan for at least 8 GB of disk plus your downloads. 2 CPUs and 4 GiB of memory are the defaults (2 GiB is the practical minimum: Gluetun is compiled during the install, and FlareSolverr runs Chromium).
+* Room for the container: plan for at least 8 GB of disk plus your downloads. 2 CPUs and 4 GiB of memory are the defaults (2 GiB is the practical minimum: Gluetun is compiled during the install, and the Cloudflare solver runs a browser that may take up to 2 GiB).
 
 ## Install
 
@@ -41,7 +41,7 @@ On a terminal with `whiptail` you get a short wizard:
 2. **Default or Advanced.** *Default* creates a container called `torrent-stack` with 2 CPUs and 4 GiB, on Incus's bridge, with the web UIs published on the host's address and downloads kept inside the container. *Advanced* asks for each setting (name, image, project, profiles, storage pool, disk size, CPU, memory, network mode, time zone, PUID/PGID, downloads folder, start with Incus).
 3. Wait. The first install takes several minutes, longer on a slow connection or CPU (Gluetun is compiled from source).
 4. Copy the **env-editor login** printed at the end (also saved inside the container in `/root/torrent-stack.creds`). In proxy mode the summary shows only the user and password there: open the host addresses listed above them. The output of `native/install.sh`, shown just before the summary, leaves out the container's own addresses in proxy mode too and points to the summary. The creds file itself lists the container's own address, which other machines on your LAN cannot reach.
-5. Open the env-editor URL, fill in your VPN details, press **Preview changes**, then **Apply**. Gluetun, qBittorrent, Jackett and FlareSolverr start once real VPN settings are saved; until then only the env-editor and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so the editor refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
+5. Open the env-editor URL, fill in your VPN details, press **Preview changes**, then **Apply**. Gluetun, qBittorrent, Jackett and the solver start once real VPN settings are saved; until then only the env-editor and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so the editor refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
 
 Without the wizard (no terminal, `--unattended`, or `TS_UNATTENDED=1`), set what you need as environment variables. Example: a container on the LAN bridge `br0` with downloads on `/tank/downloads`:
 
@@ -150,7 +150,7 @@ The container's network card is attached to your LAN, so it gets an address from
 * `TS_VLAN=20` puts the container on a VLAN (bridged and macvlan only).
 * **Address:** DHCP by default. The script prints the container's MAC address; reserve the address in your router so it stays the same. Or set a static one with `TS_IP=192.168.100.50/24 TS_GATEWAY=192.168.100.1` (and optionally `TS_DNS="1.1.1.1 9.9.9.9"`); the script writes it to `/etc/systemd/network/05-torrent-stack-eth0.network` in the container before its first boot. Delete that file and restart the container to go back to DHCP.
 
-In both modes the kill switch inside the container keeps qBittorrent, Jackett and FlareSolverr off the internet unless the VPN is up; the web UIs stay reachable from your LAN either way.
+In both modes the kill switch inside the container keeps qBittorrent, Jackett and the solver off the internet unless the VPN is up; the web UIs stay reachable from your LAN either way.
 
 ## Downloads folder from the host
 
