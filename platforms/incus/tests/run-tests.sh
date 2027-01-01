@@ -568,12 +568,13 @@ table ip in_test_nat {
   }
 }
 EOF
-  local ifc range
-  for ifc in inlan0:192.168.77 inmvh:192.168.78; do
-    range=${ifc#*:}
-    dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 --bind-interfaces --interface="${ifc%%:*}" \
-      --except-interface=lo --dhcp-range="${range}.100,${range}.150,1h" --dhcp-option=3,"${range}.1" \
-      --dhcp-option=6,8.8.8.8 --dhcp-leasefile="$WORK/${ifc%%:*}.leases" --pid-file="$WORK/${ifc%%:*}.pid" &
+  local ifc router first last
+  # interface:its address:the addresses it hands out (the two halves of a /24)
+  for ifc in inlan0:1:100:120 inmvh:129:150:180; do
+    IFS=: read -r ifc router first last <<<"$ifc"
+    dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 --bind-interfaces --interface="$ifc" \
+      --except-interface=lo --dhcp-range="192.168.100.${first},192.168.100.${last},1h" --dhcp-option="3,192.168.100.$router" \
+      --dhcp-option=6,8.8.8.8 --dhcp-leasefile="$WORK/$ifc.leases" --pid-file="$WORK/$ifc.pid" &
     DNSMASQ_PIDS+=($!)
   done
   sleep 1
@@ -683,6 +684,7 @@ NETWORK) answer proxy ;;
 PUID | PGID) answer 1000 ;;
 "DOWNLOADS FOLDER") answer "" ;;
 "START WITH INCUS") exit 1 ;;
+"LAUNCHPAD PASSWORD") answer "Wizard \$pass:1" ;;
 *) answer "" ;;
 esac
 EOF
@@ -695,6 +697,10 @@ EOF
   fi
   check_out "wizard asked for the network mode" "--title NETWORK" cat "$WORK/whiptail.log"
   check_out "settings confirmed" "Create the container with these settings" cat "$WORK/whiptail.log"
+  # The stub leaves the file, which native/install.sh reads and deletes.
+  check_out "the chosen launchpad password is in the container, root-only" '600 root Wizard $pass:1' \
+    incus exec "$n" -- sh -c 'printf "%s " "$(stat -c "%a %U" "$1")"; cat "$1"' sh /root/torrent-stack.password
+  check "and not in what the installer printed" bash -c '! grep -qF "pass:1" "$1"' bash "$WORK/wizard.log"
   check_out "limits.cpu from the wizard" "1" incus config get "$n" limits.cpu
   check_out "autostart answered no" "false" incus config get "$n" boot.autostart
   check_out "offset from the wizard" "$OFFSET" incus config get "$n" user.torrent-stack.proxy-port-offset

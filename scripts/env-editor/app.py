@@ -6,9 +6,12 @@ sees names of torrents and files. The settings (/settings) edit .env and need
 the login.
 
 Entry point: `python3 app.py` (via scripts/setup.sh, which handles venv).
-`app.py --first-login` only makes the login, if there is none yet, and prints
-it: the admin password is auto-generated on first run, stored as a hash in
-configs/env-editor/credentials.json and printed to stdout once.
+
+The login is made on the first run: the password is random, printed once, and
+only its hash is kept, in configs/env-editor/credentials.json. Settings can
+change it. `app.py --first-login` makes the login, if there is none yet, and
+nothing else; `--new-login` replaces it. In a terminal those two ask for a
+password first.
 
 ENV_EDITOR_BIND is where it listens: host:port, or several with commas between
 them. Default 0.0.0.0:9191. The last one must work, the ones before it are
@@ -30,6 +33,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -42,9 +46,11 @@ from urllib.parse import urlsplit
 
 import bcrypt
 from flask import Flask, Response, flash, jsonify, redirect, render_template, request, session, url_for
+from markupsafe import Markup, escape
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 import env_io
+import login
 import restart_map
 import seed_configs
 import status
@@ -67,6 +73,8 @@ NATIVE = os.environ.get("TS_MODE", "docker").strip().lower() == "native"
 NATIVE_INSTALLER = REPO / "native" / "install.sh"
 # Written by native/install.sh after each daily update.
 AUTO_UPDATE_LOG = Path("/var/lib/torrent-stack/auto-update")
+# And this one when the login's password is a random one.
+FIRST_LOGINS = Path("/root/torrent-stack.creds")
 
 # Both modes read .env values as Docker Compose does (undoing write_env's
 # quoting), so a password holding " or \\ survives being shown in the form
@@ -104,54 +112,57 @@ PENDING_MAX = 20
 # ---------------------------------------------------------------------------
 
 def _load_or_create_credentials() -> tuple[str, bytes]:
-    """Return (username, bcrypt_hash). Generate + persist on first run."""
-    CREDS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if CREDS_PATH.exists():
+    """Return (username, bcrypt_hash). Ask for or make up a password on first run."""
+    only_login = sys.argv[1:] in (["--first-login"], ["--new-login"])
+    if CREDS_PATH.exists() and sys.argv[1:] != ["--new-login"]:
         data = json.loads(CREDS_PATH.read_text(encoding="utf-8"))
         return data["username"], data["password_hash"].encode("ascii")
-    password = secrets.token_urlsafe(18)
-    pw_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
-    CREDS_PATH.write_text(json.dumps({
-        "username": AUTH_USER,
-        "password_hash": pw_hash.decode("ascii"),
-    }, indent=2), encoding="utf-8")
-    try:
-        os.chmod(CREDS_PATH, 0o600)
-    except OSError:
-        pass
+    chosen = login.ask() if only_login and sys.stdin.isatty() else ""
+    password = chosen or secrets.token_urlsafe(18)
+    pw_hash = login.save(CREDS_PATH, password, AUTH_USER)
     print("")
     print("=" * 60)
-    print("  The launchpad's login, shown only this once: write it down")
+    print("  The launchpad's login" + ("" if chosen else ", shown only this once: write it down"))
     print(f"    user:     {AUTH_USER}")
-    print(f"    password: {password}")
+    print(f"    password: {'the one you chose' if chosen else password}")
     print("=" * 60)
     print("")
     return AUTH_USER, pw_hash
 
 
-AUTH_USERNAME, AUTH_PW_HASH = _load_or_create_credentials()
+class Login:
+    """A password's hash, and a quick hash of the same password once it was right.
+
+    bcrypt is slow on purpose, and an open launchpad asks every few seconds.
+    The two belong together: a new password is a new Login, so a check that is
+    still busy with the old one can't make that one good again.
+    """
+
+    def __init__(self, pw_hash: bytes) -> None:
+        self.pw_hash = pw_hash
+        self.known_good = b""
+
+    def check(self, pw: str) -> bool:
+        quick = hashlib.sha256(_salt + pw.encode("utf-8")).digest()
+        if secrets.compare_digest(quick, self.known_good):
+            return True
+        try:
+            good = bcrypt.checkpw(pw.encode("utf-8"), self.pw_hash)
+        except ValueError:
+            return False
+        if good:
+            self.known_good = quick
+        return good
 
 
-# A hash of the last password that was right. bcrypt is slow on purpose, and an
-# open launchpad asks every few seconds.
-_known_good = b""
 _salt = secrets.token_bytes(16)
+AUTH_USERNAME, _pw_hash = _load_or_create_credentials()
+LOGIN = Login(_pw_hash)
 
 
 def _check_auth(user: str, pw: str) -> bool:
-    global _known_good
-    if not secrets.compare_digest(user.encode("utf-8"), AUTH_USERNAME.encode("utf-8")):
-        return False
-    quick = hashlib.sha256(_salt + pw.encode("utf-8")).digest()
-    if secrets.compare_digest(quick, _known_good):
-        return True
-    try:
-        good = bcrypt.checkpw(pw.encode("utf-8"), AUTH_PW_HASH)
-    except ValueError:
-        return False
-    if good:
-        _known_good = quick
-    return good
+    return (secrets.compare_digest(user.encode("utf-8"), AUTH_USERNAME.encode("utf-8"))
+            and LOGIN.check(pw))
 
 
 def _signed_in() -> bool:
@@ -163,7 +174,8 @@ app.jinja_env.globals["signed_in"] = _signed_in
 
 
 def _ask_login() -> Response:
-    return Response("Authentication required.", 401,
+    """The browser asks for the login; whoever cancels that sees the page."""
+    return Response(render_template("signin.html", user=AUTH_USERNAME, native=NATIVE, repo=REPO), 401,
                     {"WWW-Authenticate": 'Basic realm="env-editor"'})
 
 
@@ -251,14 +263,81 @@ def sign_out():
 
 @app.route("/settings")
 @require_auth
-def form_page():
+def form_page(login_problem: str | None = None):
+    pending = PENDING.get(session.get("pending", "")) if "back" in request.args else None
+    if pending:         # back from the review: what was typed, not what is saved
+        return _render_form(pending, unsaved=True)
     current = _current_env()
     example = _parse_env(ENV_EXAMPLE)
     return _render_form({f["name"]: current.get(f["name"], example.get(f["name"], ""))
-                         for f in env_io.FIELDS})
+                         for f in env_io.FIELDS}, login_problem=login_problem)
 
 
-def _render_form(values: dict[str, str], problem: str | None = None):
+@app.route("/password", methods=["POST"])
+@require_auth
+def change_password():
+    """A new password for this page. It has nothing to do with .env, so there
+    is no preview, and nothing restarts."""
+    global LOGIN
+    new = request.form.get("new", "")
+    why = login.problem(new)
+    if why is None and request.form.get("again") != new:
+        why = "The two passwords are not the same."
+    if why is None:
+        try:
+            LOGIN = Login(login.save(CREDS_PATH, new, AUTH_USERNAME))
+        except OSError as e:
+            why = f"{CREDS_PATH} can't be written: {e.strerror}."
+    if why:
+        return form_page(login_problem=f"{why} The old password still works.")
+    note = _correct_first_logins() if NATIVE else ""
+    flash("The launchpad has a new password. Sign in with it to open Settings again." + note, "ok")
+    # That page needs no login, so the browser doesn't ask in between.
+    return redirect(url_for("launchpad"))
+
+
+def _correct_first_logins() -> str:
+    """Take the old password out of the file the installer left for root."""
+    try:
+        text = FIRST_LOGINS.read_text(encoding="utf-8")
+        # "env-editor" in a file from before 5.0.0.
+        text = re.sub(r"(?m)^((?:Launchpad|env-editor):.* password: ).*$", r"\1(changed in Settings)", text)
+        FIRST_LOGINS.write_text(text, encoding="utf-8")
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return f" {FIRST_LOGINS} still has the old one ({e.strerror})."
+    return ""
+
+
+@app.template_filter()
+def marked(text: str) -> Markup:
+    """A help text with its `code` and **bold** as HTML."""
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", str(escape(text)))
+    return Markup(re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text))
+
+
+@app.template_filter()
+def app_name(service: str) -> str:
+    """What the launchpad calls a service."""
+    return {"qbittorrent": "qBittorrent", "jackett": "Jackett", "filebrowser": "FileBrowser", "gluetun": "Gluetun",
+            "flaresolverr": "the Cloudflare solver", "watchtower": "Watchtower"}.get(service, service)
+
+
+def _change(key: str, before: str, after: str) -> dict:
+    """One line of the review, in the form's words. No passwords: the page is
+    for reading, and somebody may read along."""
+    f = env_io.FIELD_BY_NAME[key]
+
+    def said(value: str) -> str:
+        if f["type"] == "password":
+            return "(hidden)" if value else ""
+        return (f.get("choice_labels") or {}).get(value, value)
+    return {"key": key, "name": f"{f['section']}: {f['label']}", "before": said(before), "after": said(after)}
+
+
+def _render_form(values: dict[str, str], problem: str | None = None, login_problem: str | None = None,
+                 unsaved: bool = False):
     """The settings form filled with values; with problem, as "Not saved".
 
     A refused Preview or Apply shows the form again with the values that
@@ -284,7 +363,13 @@ def _render_form(values: dict[str, str], problem: str | None = None):
         env_exists=ENV_PATH.exists(),
         env_path=str(ENV_PATH),
         problem=problem,
+        unsaved=unsaved or bool(problem),
         native=NATIVE,
+        login_user=AUTH_USERNAME,
+        login_problem=login_problem,
+        # Until there is a qBittorrent login, FileBrowser has the installer's.
+        filebrowser_keeps=NATIVE and any(
+            env_io.unset(_current_env(), _parse_env(ENV_EXAMPLE), key) for key in env_io.LOGIN_KEYS),
     )
 
 
@@ -348,7 +433,8 @@ def preview():
         return render_template("unchanged.html", native=NATIVE)
     return render_template(
         "confirm.html",
-        changed=changed,
+        changed=[_change(key, *pair) for key, pair in changed.items()],
+        vpn_missing=NATIVE and env_io.vpn_missing(submitted, _parse_env(ENV_EXAMPLE)),
         services=services,
         seeders=seeders,
         remove=remove,
@@ -362,7 +448,8 @@ def preview():
 def apply():
     submitted = PENDING.pop(session.pop("pending", ""), None)
     if not submitted:
-        flash("Session expired, resubmit the form.", "error")
+        flash("That review is out of date: it was applied already, or the launchpad has restarted since. "
+              "Check the settings and preview them again.", "error")
         return redirect(url_for("form_page"))
 
     # Checked again here, before anything is written: .env.example or the
@@ -383,8 +470,8 @@ def apply():
 
     log: list[str] = [f"Wrote {ENV_PATH}"]
     if NATIVE:
-        services = _apply_native(changed_keys, services, seeders, log)
-        return render_template("applied.html", log=log, services=services, native=True)
+        services, ok = _apply_native(changed_keys, services, seeders, log)
+        return render_template("applied.html", log=log, services=services, failed=not ok, native=True)
     if not changed_keys:    # "Apply again": start whatever does not run
         services = sorted(restart_map.all_services(submitted))
 
@@ -536,14 +623,14 @@ def _native_plan(services: list[str], seeders: list[str],
 
 
 def _apply_native(changed_keys: set[str], services: list[str],
-                  seeders: list[str], log: list[str]) -> list[str]:
+                  seeders: list[str], log: list[str]) -> tuple[list[str], bool]:
     """Hand the restart (and the qBittorrent seeding) to native/install.sh.
 
     The installer stops the units first, then seeds and re-renders, then
     starts them, so qBittorrent cannot overwrite the freshly seeded
     password with its old in-memory settings while shutting down.
     services and seeders come from _native_plan().
-    Returns the services that were restarted.
+    Returns the services that were restarted, and whether it all worked.
     """
     cmd = ["bash", str(NATIVE_INSTALLER), "apply"]
     # Same rule as Docker mode: seed qBittorrent when its credentials
@@ -568,13 +655,13 @@ def _apply_native(changed_keys: set[str], services: list[str],
     except subprocess.TimeoutExpired:
         log.append("[timeout] native/install.sh apply took over 10 minutes; "
                    "check `journalctl -u 'torrent-*'`, then use Apply again")
-        return services
+        return services, False
     output = (proc.stdout + proc.stderr).strip()
     if output:
         log.append(output)
     if proc.returncode != 0:
         log.append(f"[exit {proc.returncode}]")
-    return services
+    return services, proc.returncode == 0
 
 
 def _values_problem(submitted: dict[str, str]) -> str | None:
@@ -714,8 +801,8 @@ class Handler(WSGIRequestHandler):
 
 
 def main() -> None:
-    if sys.argv[1:] == ["--first-login"]:
-        return      # loading this file made and printed it
+    if sys.argv[1:] in (["--first-login"], ["--new-login"]):
+        return      # loading this file made it
     for host, port in ADDRESSES[:-1]:
         try:
             extra = make_server(host, port, app, threaded=True, request_handler=Handler)

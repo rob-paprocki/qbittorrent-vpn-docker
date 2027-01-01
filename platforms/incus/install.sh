@@ -171,6 +171,9 @@ Environment variables (all optional; they also pre-fill the wizard):
   TS_GATEWAY / TS_DNS   lan mode with a static IP: gateway, DNS servers.
   TS_TZ                 Time zone (default: this machine's).
   TS_PUID / TS_PGID     uid/gid the apps run as inside the container (1000).
+  TS_LAUNCHPAD_PASSWORD_FILE
+                        File holding the password you want for the launchpad
+                        (default: a random one, shown at the end).
   TS_DOWNLOADS_HOST_PATH  Folder on the Incus host mounted at ${GUEST_DOWNLOADS}.
   TS_DOWNLOADS_MAPPING  auto (default: idmap, falling back to shift, then none),
                         idmap, shift or none; see platforms/incus/README.md.
@@ -755,6 +758,34 @@ memory_note() {
   fi
 }
 
+# The launchpad's password; empty: native/install.sh makes one up.
+LOGIN_PW=""
+
+# login_password_problem PASSWORD: says why the launchpad can't use it, or
+# nothing. The rules of scripts/env-editor/login.py, here so that a password is
+# refused before the container exists.
+login_password_problem() {
+  local LC_ALL=C
+  if ((${#1} < 8 || ${#1} > 72)); then
+    echo "The launchpad's password needs 8 to 72 characters."
+  elif [[ ! "$1" =~ ^[!-~][\ -~]*[!-~]$ ]]; then
+    echo "The launchpad's password can only have the letters A to Z, digits, the usual symbols and spaces, and no space at the start or the end."
+  fi
+}
+
+load_login_password() {
+  if [[ -n "${TS_LAUNCHPAD_PASSWORD_FILE:-}" ]]; then
+    [[ -r "$TS_LAUNCHPAD_PASSWORD_FILE" ]] || die "TS_LAUNCHPAD_PASSWORD_FILE '$TS_LAUNCHPAD_PASSWORD_FILE' is not readable."
+    IFS= read -r LOGIN_PW <"$TS_LAUNCHPAD_PASSWORD_FILE" || true
+    LOGIN_PW=${LOGIN_PW%$'\r'}
+    local why
+    why=$(login_password_problem "$LOGIN_PW")
+    [[ -z "$why" ]] || die "TS_LAUNCHPAD_PASSWORD_FILE: ${why}"
+  fi
+}
+
+login_password_text() { if [[ -n "$LOGIN_PW" ]]; then echo "the one you chose"; else echo "random, shown at the end"; fi; }
+
 settings_summary() {
   printf 'Name %s%s, image %s\n' "$NAME" "${PROJECT:+ (project $PROJECT)}" "$IMAGE"
   printf 'Profile(s) %s, storage %s%s\n' "$PROFILES" "${STORAGE:-from profile}" "${DISK_SIZE:+, root disk $DISK_SIZE}"
@@ -766,6 +797,7 @@ settings_summary() {
   else
     printf 'Downloads: on the container disk\n'
   fi
+  printf 'Launchpad password: %s\n' "$(login_password_text)"
 }
 
 show_settings() {
@@ -781,12 +813,36 @@ show_settings() {
     show "Downloads" "on the container disk (${GUEST_DIR}/downloads)"
   fi
   show "Start with Incus" "$(yes_no "$AUTOSTART")"
+  show "Launchpad password" "$(login_password_text)"
 }
 
 # ---------------------------------------------------------------------------
 # Wizard
 # ---------------------------------------------------------------------------
 list_first_column() { awk -F, '{n = $1; sub(/ \(current\)$/, "", n); print n}'; }
+
+# The launchpad's password. Empty: the installer makes one up and shows it.
+ask_login_password() {
+  local pw pw2 why
+  [[ -z "${TS_LAUNCHPAD_PASSWORD_FILE:-}" ]] || return 0
+  if [[ -n "$LOGIN_PW" ]]; then # a Do-Over
+    wt --title "KEEP LAUNCHPAD PASSWORD" --yesno "Keep the launchpad password you typed before?\n\nChoose No to type a new one (or none)." 10 66 && return 0
+    LOGIN_PW=""
+  fi
+  while true; do
+    pw=$(wt --title "LAUNCHPAD PASSWORD" --cancel-button Exit-Script --passwordbox \
+      "Password for the launchpad, the web page with your apps and the settings (8+ characters). The user name is admin.\n\nLeave empty for a random one, shown at the end." 13 72) || exit_script
+    [[ -n "$pw" ]] || return 0
+    why=$(login_password_problem "$pw")
+    if [[ -z "$why" ]]; then
+      pw2=$(wt --title "LAUNCHPAD PASSWORD" --cancel-button Exit-Script --passwordbox "Type the password again." 10 72) || exit_script
+      [[ "$pw" == "$pw2" ]] && break
+      why="The passwords do not match. Try again."
+    fi
+    wt --title "LAUNCHPAD PASSWORD" --msgbox "$why" 10 70 || true
+  done
+  LOGIN_PW=$pw
+}
 
 advanced_settings() {
   local v items=() row n t
@@ -868,6 +924,7 @@ advanced_settings() {
 
 choose_settings() {
   [[ -n "$TZ_NAME" ]] || TZ_NAME=$(host_timezone)
+  load_login_password
   if [[ "$INTERACTIVE" != 1 ]]; then
     validate_settings
     return
@@ -877,6 +934,7 @@ choose_settings() {
     "Use default settings?\n\nDefault: container '${NAME}', ${CPU} CPUs, ${MEMORY}, Incus's bridge with the web UIs on this host's address, downloads on the container disk." 13 72; then
     header_info
     echo "  ${BOLD}Using default settings${CL}"
+    ask_login_password
     validate_settings
     return
   fi
@@ -884,9 +942,10 @@ choose_settings() {
     header_info
     echo "  ${BOLD}Using advanced settings${CL}"
     advanced_settings
+    ask_login_password
     validate_settings
     wt --title "SETTINGS" --yes-button Create --no-button Do-Over --yesno \
-      "Create the container with these settings?\n\n$(settings_summary)" 18 78 && break
+      "Create the container with these settings?\n\n$(settings_summary)" 19 78 && break
   done
 }
 
@@ -1403,6 +1462,10 @@ push_settings() {
     fi
   } >"$f"
   inc file push --uid 0 --gid 0 --mode 0600 "$f" "${INST}${GUEST_SETTINGS}" >/dev/null
+  # For native/install.sh, which deletes it once the login is made.
+  if [[ -n "$LOGIN_PW" ]]; then
+    printf '%s\n' "$LOGIN_PW" | inc file push --uid 0 --gid 0 --mode 0600 - "${INST}/root/torrent-stack.password" >/dev/null
+  fi
 }
 
 # run_native COMMAND [ARGS...]: stream the in-container installer's output
@@ -1631,7 +1694,11 @@ print_credentials() {
   local creds l
   creds=$(guest cat "$GUEST_CREDS" </dev/null 2>/dev/null | grep -v '^[[:space:]]*#' || true)
   if [[ -z "$creds" ]]; then
-    echo "  Launchpad login: as set earlier (first-run logins are only shown once)."
+    if [[ -n "$LOGIN_PW" ]]; then
+      echo "  Launchpad login: user admin, with the password you chose."
+    else
+      echo "  Launchpad login: user admin, with the password you chose or the one the first run printed."
+    fi
     echo "  Lost it? incus exec $(shown_inst) -- bash ${GUEST_DIR}/native/install.sh reset-login"
     return 0
   fi

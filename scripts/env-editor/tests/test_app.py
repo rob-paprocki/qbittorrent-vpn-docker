@@ -34,6 +34,8 @@ What is checked:
   * Launchpad: open to all but without names, the rest behind the login, no
     forms from other pages, no settings in the cookie, and with Docker not
     for the stack's own containers.
+  * The launchpad's password: what it refuses, and that a new one counts at
+    once, for a check of the old one that is still running too.
 """
 from __future__ import annotations
 
@@ -52,6 +54,7 @@ FIXTURE = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(FIXTURE / "scripts" / "env-editor"))
 import app as editor  # noqa: E402
 import env_io  # noqa: E402
+import login  # noqa: E402
 from werkzeug.datastructures import MultiDict  # noqa: E402
 
 AUTH = {"Authorization": "Basic " + base64.b64encode(b"admin:test-pass").decode()}
@@ -266,14 +269,160 @@ class Launchpad(Base):
                     page.close()
 
 
+def signed(password: str) -> dict[str, str]:
+    return {"Authorization": "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()}
+
+
+class Password(Base):
+    """Settings > Launchpad password."""
+
+    ODD = r"""a b$c"d'e\f:g#h%i!"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.stored, self.before = editor.CREDS_PATH.read_bytes(), editor.LOGIN
+        self.first = FIXTURE / "first-logins"
+        patch = mock.patch.object(editor, "FIRST_LOGINS", self.first)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.put_back)
+
+    def put_back(self) -> None:
+        editor.CREDS_PATH.write_bytes(self.stored)
+        editor.LOGIN = self.before
+        self.first.unlink(missing_ok=True)
+
+    def change(self, new: str, again: str | None = None, auth=AUTH, **headers):
+        return self.client.post("/password", data={"new": new, "again": new if again is None else again},
+                                headers={**auth, **headers})
+
+    def test_a_new_password_counts_at_once(self) -> None:
+        self.assertEqual(self.client.get("/settings", headers=AUTH).status_code, 200)
+        page = self.change(self.ODD)
+        self.assertEqual((page.status_code, page.location), (302, "/"))
+        # Said on a page that doesn't make the browser ask for the login first.
+        self.assertIn("has a new password", self.client.get("/", headers=AUTH).get_data(as_text=True))
+        self.assertEqual(self.client.get("/settings", headers=AUTH).status_code, 401)
+        self.assertEqual(self.client.get("/settings", headers=signed(self.ODD)).status_code, 200)
+        self.assertEqual(editor.CREDS_PATH.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(self.ODD, editor.CREDS_PATH.read_text())
+        self.assertEqual(editor._load_or_create_credentials()[1], editor.LOGIN.pw_hash)
+        self.assertEqual([p.name for p in editor.CREDS_PATH.parent.iterdir()], ["credentials.json"])
+        self.assertNotRegex(DOCKER_LOG.read_text(), r"\b(up|stop|restart)\b .*-d|stop ")
+
+    def test_what_is_refused(self) -> None:
+        for new, again, why in (("short", None, "8 to 72"), ("x" * 73, None, "8 to 72"), ("", None, "8 to 72"),
+                                ("pässwörter", None, "A to Z"), (" leading-space", None, "A to Z"),
+                                ("trailing-space ", None, "A to Z"), ("new\nline-here", None, "A to Z"),
+                                ("good-password", "good-passwort", "not the same")):
+            with self.subTest(new=new):
+                html = (page := self.change(new, again)).get_data(as_text=True)
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(why, html)
+                self.assertIn('id="env-form"', html)
+                self.assertEqual(editor.CREDS_PATH.read_bytes(), self.stored)
+        self.assertEqual(self.client.get("/settings", headers=AUTH).status_code, 200)
+
+    def test_only_for_who_is_signed_in_and_on_this_page(self) -> None:
+        self.assertEqual(self.change("good-password", auth={}).status_code, 401)
+        self.assertEqual(self.change("good-password", auth=signed("wrong-pass")).status_code, 401)
+        self.assertEqual(self.change("good-password", Origin="http://localhost:8090").status_code, 403)
+        self.assertEqual(self.change("good-password", **{"Sec-Fetch-Site": "same-site"}).status_code, 403)
+        self.assertEqual(self.client.get("/password", headers=AUTH).status_code, 405)
+        self.assertEqual(editor.CREDS_PATH.read_bytes(), self.stored)
+
+    def test_a_check_of_the_old_one_that_is_still_running(self) -> None:
+        check, old = editor.bcrypt.checkpw, editor.LOGIN
+        old.known_good = b""
+
+        def slow(*args):
+            editor.LOGIN = editor.Login(login.save(editor.CREDS_PATH, "good-password"))
+            return check(*args)
+        with mock.patch.object(editor.bcrypt, "checkpw", slow):
+            self.client.get("/settings", headers=AUTH)
+        self.assertEqual(self.client.get("/settings", headers=AUTH).status_code, 401)
+
+    def test_a_file_that_cannot_be_written(self) -> None:
+        with mock.patch.object(login.os, "replace", side_effect=PermissionError(13, "Permission denied")):
+            page = self.change("good-password")
+        self.assertIn("The old password still works", page.get_data(as_text=True))
+        self.assertEqual(self.client.get("/settings", headers=AUTH).status_code, 200)
+        self.assertEqual([p.name for p in editor.CREDS_PATH.parent.iterdir()], ["credentials.json"])
+
+    def test_the_file_the_installer_left(self) -> None:
+        for label in ("Launchpad:  ", "env-editor: "):
+            line = "FileBrowser: http://192.0.2.5:8081   user: admin   password: Made-up-1\n"
+            self.first.write_text(f"# first-run logins\n{label} http://192.0.2.5:9191   user: admin   password: Made-up-1\n{line}")
+            self.change("good-password")
+            self.put_back_login()
+            text = self.first.read_text()
+            if editor.NATIVE:
+                self.assertIn("user: admin   password: (changed in Settings)\n" + line, text)
+            self.assertEqual(text.count("Made-up-1"), 1 if editor.NATIVE else 2)
+
+    def put_back_login(self) -> None:
+        editor.CREDS_PATH.write_bytes(self.stored)
+        editor.LOGIN = self.before
+
+    def test_the_page_says_which_login_it_wants(self) -> None:
+        page = self.client.get("/settings")
+        html = page.get_data(as_text=True)
+        self.assertEqual(page.status_code, 401)
+        self.assertIn("not the one for qBittorrent", html)
+        self.assertIn("native/install.sh reset-login" if editor.NATIVE else "setup.sh --reset-login", html)
+
+    def test_filebrowser_keeps_the_first_password(self) -> None:
+        note = "FileBrowser keeps the password from the install"
+        html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
+        self.assertEqual(note in html, editor.NATIVE)
+        editor.ENV_PATH.write_text("QBITTORRENT_USER=rob\nQBITTORRENT_PASSWORD=Good-pass-1\n")
+        self.assertNotIn(note, self.client.get("/settings", headers=AUTH).get_data(as_text=True))
+
+    def test_making_the_login(self) -> None:
+        cli = [sys.executable, "-I", "-B", str(FIXTURE / "scripts/env-editor/login.py")]
+        made = FIXTURE / "made.json"
+        for password, code in ((self.ODD, 0), ("short", 1), ("", 1)):
+            done = subprocess.run([*cli, "save", str(made)], input=password, text=True, capture_output=True)
+            self.assertEqual((done.returncode, made.exists()), (code, code == 0), done.stderr)
+            check = subprocess.run([*cli, "check"], input=password, text=True, capture_output=True)
+            self.assertEqual((check.returncode, check.stdout), (code, ""))
+            if not code:
+                self.assertTrue(editor.Login(json.loads(made.read_text())["password_hash"].encode()).check(password))
+                made.unlink()
+
+
 class BothModes(Base):
+    def test_back_from_the_review_keeps_what_was_typed(self) -> None:
+        typed = form(QBITTORRENT_USER="rob", QBITTORRENT_PASSWORD="Typed-pass-1", SERVER_COUNTRIES="Iceland")
+        with mock.patch.object(editor, "_native_check", return_value=None):
+            review = self.client.post("/preview", data=typed, headers=AUTH).get_data(as_text=True)
+        self.assertIn("/settings?back=1", review)
+        self.assertIn("VPN: Countries to connect through", review)
+        self.assertNotIn("Typed-pass-1", review)        # it's for reading, so passwords stay out
+        self.assertIn("(hidden)", review)
+        back = self.client.get("/settings?back=1", headers=AUTH).get_data(as_text=True)
+        for text in ('value="Iceland"', 'value="Typed-pass-1"', "data-unsaved"):
+            self.assertIn(text, back)
+        plain = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
+        for text in ('value="Iceland"', "Typed-pass-1", "data-unsaved"):
+            self.assertNotIn(text, plain)
+        editor.PENDING.clear()                          # the launchpad restarted in between
+        self.assertNotIn("Typed-pass-1", self.client.get("/settings?back=1", headers=AUTH).get_data(as_text=True))
+
+    def test_help_texts_become_html(self) -> None:
+        self.assertEqual(editor.marked("a `<b>` and **two**"), "a <code>&lt;b&gt;</code> and <strong>two</strong>")
+        html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
+        self.assertEqual(re.findall(r'<p class="help">[^\n]*(?:`|\*\*)', html), [])
+        for f in env_io.FIELDS:
+            self.assertEqual("switch" in f, f["type"] == "toggle", f["name"])
+
     def test_env_without_notify_events_is_not_a_change(self) -> None:
         self.old_env()
         self.assertEqual(self.ticked(), ["port"])
         page = self.client.post("/preview", data=form(NOTIFY_EVENTS=["port"]), headers=AUTH)
         html = page.get_data(as_text=True)
-        self.assertNotIn("<code>NOTIFY_EVENTS</code>", html)
-        self.assertNotIn("Values that will change", html)
+        self.assertNotIn(">NOTIFY_EVENTS</code>", html)
+        self.assertNotIn("What changes", html)
 
     def test_notify_events_written_by_hand(self) -> None:
         self.old_env()
@@ -281,7 +430,7 @@ class BothModes(Base):
             fh.write('NOTIFY_EVENTS=" VPN, port,nonsense"\n')
         self.assertEqual(self.ticked(), ["port", "vpn"])
         page = self.client.post("/preview", data=form(NOTIFY_EVENTS=["port", "vpn"]), headers=AUTH)
-        self.assertNotIn("<code>NOTIFY_EVENTS</code>", page.get_data(as_text=True))
+        self.assertNotIn(">NOTIFY_EVENTS</code>", page.get_data(as_text=True))
 
 
 @unittest.skipIf(editor.NATIVE, "Docker mode only")
@@ -290,7 +439,7 @@ class DockerMode(Base):
         editor.ENV_PATH.write_text(editor.ENV_EXAMPLE.read_text().replace("AUTO_UPDATE=", "AUTO_UPDATE=05:30"))
         html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
         self.assertNotIn("AUTO_UPDATE", html)
-        self.assertIn("<h2>Watchtower</h2>", html)
+        self.assertIn(">Watchtower</h2>", html)
         page = self.client.post("/preview", data=form(AUTO_UPDATE="01:00", **self.LOGIN), headers=AUTH)
         self.assertNotIn("AUTO_UPDATE", page.get_data(as_text=True))
         self.client.post("/apply", headers=AUTH)
@@ -312,7 +461,7 @@ class DockerMode(Base):
                 before = self.snapshot()
                 page = self.client.post("/preview", data=values, headers=AUTH)
                 self.assert_refused(page, needle, before)
-                self.assertIn("cannot be used by the stack", page.get_data(as_text=True))
+                self.assertIn("What to correct", page.get_data(as_text=True))
                 self.assert_form_kept(page, key)
                 self.pending(values)
                 page = self.client.post("/apply", headers=AUTH)
@@ -564,7 +713,7 @@ class DockerMode(Base):
                 self.assertEqual(self.solver()[0], env_io.FLARESOLVERR_IMAGE)
                 page = self.client.post("/preview", headers=AUTH,
                                         data=form(SOLVER_IMAGE=env_io.FLARESOLVERR_IMAGE))
-                self.assertNotIn("Values that will change", page.get_data(as_text=True))
+                self.assertNotIn("What changes", page.get_data(as_text=True))
 
     def test_a_pinned_solver_is_kept_and_no_other_image_taken(self) -> None:
         pinned = "ghcr.io/thephaseless/byparr:3.2.0"
@@ -573,7 +722,7 @@ class DockerMode(Base):
         chosen, offered = self.solver()
         self.assertEqual((chosen, len(offered)), (pinned, 3))
         page = self.client.post("/preview", data=form(), headers=AUTH)
-        self.assertNotIn("Values that will change", page.get_data(as_text=True))
+        self.assertNotIn("What changes", page.get_data(as_text=True))
         DOCKER_LOG.write_text("")
         before = self.snapshot()
         for image in ("evil.example/x:latest", ""):
@@ -617,8 +766,7 @@ class DockerMode(Base):
         self.apply(form(QBITTORRENT_USER="rob", QBITTORRENT_PASSWORD="Good-pass-1"))
         DOCKER_LOG.write_text("")
         plan, applied = self.apply(form(QBITTORRENT_PASSWORD="Good-pass-2"))
-        self.assertIn("FileBrowser is not seeded", plan)
-        self.assertNotIn("Re-seed FileBrowser", plan)
+        self.assertIn("Gives FileBrowser's user", plan)
         self.assertEqual(DOCKER_LOG.read_text().split(" up -d --quiet-pull ", 1)[1].split(),
                          ["filebrowser", "gluetun", "qbittorrent"])
         self.assertFalse(FB_SETTINGS.exists())
@@ -651,17 +799,17 @@ class NativeMode(Base):
             text = re.sub(rf"(?m)^{key}=.*$", f'{key}="{value}"', text)
         editor.ENV_PATH.write_text(text)
         html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
-        self.assertNotIn("<h2>Watchtower</h2>", html)
-        self.assertIn("<h2>Automatic updates</h2>", html)
+        self.assertNotIn(">Watchtower</h2>", html)
+        self.assertIn(">Automatic updates</h2>", html)
         self.assertIn("never did anything here", html)
         with self.installer() as run:
             page = self.client.post("/preview", headers=AUTH, data=form(
                 AUTO_UPDATE="04:00", COMPOSE_PROFILES="", WATCHTOWER_TITLE_TAG=""))
             html = page.get_data(as_text=True)
-            self.assertIn("<code>AUTO_UPDATE</code>", html)
+            self.assertIn(">AUTO_UPDATE</code>", html)
             self.assertNotIn("WATCHTOWER", html)
             self.assertNotIn("COMPOSE_PROFILES", html)
-            self.assertIn("No services need recycling", html)
+            self.assertIn("Restarts nothing", html)
             self.client.post("/apply", headers=AUTH)
             self.assertEqual(run.call_args.args[0][2:], ["apply", "--no-restart"])
         env = env_io.parse_env(editor.ENV_PATH)
@@ -728,8 +876,8 @@ class NativeMode(Base):
                 with self.subTest(change=change):
                     page = self.client.post("/preview", data=form(**change), headers=AUTH)
                     html = page.get_data(as_text=True)
-                    self.assertIn("<code>NOTIFY_EVENTS</code>", html)
-                    self.assertEqual("No services need recycling" in html, "--no-restart" in want)
+                    self.assertIn(">NOTIFY_EVENTS</code>", html)
+                    self.assertEqual("Restarts nothing" in html, "--no-restart" in want)
                     self.client.post("/apply", headers=AUTH)
                     self.assertEqual(self.events_in_env(), ",".join(change["NOTIFY_EVENTS"]))
                     self.assertEqual(run.call_args.args[0][2:], ["apply", *want])
@@ -741,7 +889,7 @@ class NativeMode(Base):
         with self.installer() as run:
             page = self.client.post("/preview", data=form(NOTIFY_EVENTS=["port", "download"]),
                                     headers=AUTH)
-            self.assertNotIn("No services need recycling", page.get_data(as_text=True))
+            self.assertNotIn("Restarts nothing", page.get_data(as_text=True))
             self.client.post("/apply", headers=AUTH)
             self.assertEqual(run.call_args.args[0][2:], ["apply", "qbittorrent"])
         QBIT_CONF.unlink()
@@ -793,6 +941,19 @@ class NativeMode(Base):
         self.assertNotIn(QBIT_CONF, [call.args[0] for call in read.call_args_list])
         self.assertEqual(list(editor.CREDS_PATH.parent.glob(".env.check.*")), [])
 
+    def test_a_failed_apply_says_so(self) -> None:
+        self.old_env()
+        for failure in ({"return_value": mock.Mock(returncode=1, stdout="no", stderr="")},
+                        {"side_effect": subprocess.TimeoutExpired("install.sh", 600)}):
+            with self.subTest(failure=list(failure)):
+                self.client.post("/preview", data=form(**self.LOGIN, TZ="Etc/GMT+9"), headers=AUTH)
+                with mock.patch.object(editor, "_values_problem", return_value=None), \
+                        mock.patch.object(editor, "_finished_hook_pending", return_value=False), \
+                        mock.patch.object(editor.subprocess, "run", **failure):
+                    html = self.client.post("/apply", headers=AUTH).get_data(as_text=True)
+                self.assertIn("Saved, but not everything started", html)
+                self.assertNotIn("<h1>Applied</h1>", html)
+
     def test_dollar_is_fine_natively(self) -> None:
         # render.py reads .env literally: no Compose interpolation natively.
         page = self.client.post("/preview", data=form(QBITTORRENT_USER="rob",
@@ -807,7 +968,7 @@ class NativeMode(Base):
                 before = self.snapshot()
                 page = self.client.post("/preview", data=values, headers=AUTH)
                 self.assert_refused(page, needle, before)
-                self.assertIn("cannot be used by the native install", page.get_data(as_text=True))
+                self.assertIn("What to correct", page.get_data(as_text=True))
                 self.assert_form_kept(page, "rob")
                 self.pending(values)
                 # Refused before native/install.sh (absent here) would run.

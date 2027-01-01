@@ -1,8 +1,8 @@
 # Proxmox VE: one-line install in an LXC container
 
-`install.sh` runs on your Proxmox VE host. It creates one small, unprivileged Debian 13 container and installs the whole stack in it as ordinary system services: Gluetun (the VPN), qBittorrent with VueTorrent, Jackett, a Cloudflare solver ([Byparr or FlareSolverr](../docker/README.md#the-cloudflare-solver)), FileBrowser and the env-editor. There is no Docker inside the container.
+`install.sh` runs on your Proxmox VE host. It creates one small, unprivileged Debian 13 container and installs the whole stack in it as ordinary system services: Gluetun (the VPN), qBittorrent with VueTorrent, Jackett, a Cloudflare solver ([Byparr or FlareSolverr](../docker/README.md#the-cloudflare-solver)), FileBrowser and the launchpad. There is no Docker inside the container.
 
-qBittorrent, Jackett and the solver can only reach the internet through the VPN. A kill switch inside the container blocks them when the VPN is down. The in-container installer (`native/install.sh`, see [native/README.md](../../native/README.md)) sets that up. This script builds the container and hands over to it.
+qBittorrent, Jackett and the solver can only reach the internet through the VPN. A kill switch inside the container blocks them when the VPN is down. The in-container installer (`native/install.sh`, see [native/README.md](../../native/README.md)) sets that up. This script builds the container and starts it.
 
 ## Before you start
 
@@ -23,10 +23,10 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent
 
 1. Confirm that you want a new container.
 2. Choose **Default** or **Advanced**:
-   * **Default** asks only for a root password for the container (8 or more characters, typed twice) and, if you have more than one, which storage to use. Everything else uses the defaults below.
+   * **Default** asks only for a root password for the container (8 or more characters, typed twice), a password for the launchpad, which you may leave empty, and, if you have more than one, which storage to use. Everything else uses the defaults below.
    * **Advanced** asks for every setting (see the next section) and shows a summary, which you can accept with **Create** or answer again with **Do-Over**.
 3. Wait. The script downloads the newest Debian 13 template, creates and starts the container, updates its packages, copies in this repository and runs the in-container installer. Its output scrolls past in your terminal.
-4. At the end you see the **launchpad's address** (`http://<container-ip>`) and its **first-run login**. Write the login down: it is only shown once. The installer also keeps a copy in `/root/torrent-stack.creds` inside the container. Delete that file once you've noted the login.
+4. At the end you see the **launchpad's address** (`http://<container-ip>`). The user name is `admin`. If you left the launchpad's password empty, you see the random one here, once. The installer keeps a copy in `/root/torrent-stack.creds` inside the container; delete that file once you've noted the login.
 5. Open the launchpad in your browser, choose **Settings**, log in, enter your VPN provider's details, then press **Preview changes** and **Apply**. Gluetun, qBittorrent, Jackett and the solver only start once real VPN settings are saved. Until then only the launchpad and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so Settings refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
 
 From then on the launchpad is the page to bookmark: it shows [what the apps are doing](../../native/README.md#the-launchpad) and opens them. The container's **Notes** in Proxmox list the address of every app too, as they were at the end of the install; edit them there if the container's address changes.
@@ -49,6 +49,7 @@ From then on the launchpad is the page to bookmark: it shows [what the apps are 
 | DNS servers | the host's | Space-separated list. |
 | Root password | asked | Advanced: may be left empty (then use an SSH key or `pct enter`). It is set with `chpasswd` inside the container, never on a command line. |
 | SSH public key | none | Paste a key, or the path to a file of keys. Debian's SSH server only lets root in with a key, not a password. |
+| Launchpad password | random | 8 to 72 characters: unaccented letters, digits, the usual symbols and spaces. You can change it later in Settings. |
 | PUID / PGID | 1000 / 1000 | The user and group the apps run as inside the container, so the owner of downloaded files. |
 | Downloads folder on the host | none | See [Keeping downloads on the host](#keeping-downloads-on-the-host). |
 | Start on boot | yes | |
@@ -111,7 +112,7 @@ From the Proxmox host. The word `install.sh` is just the name bash gives the scr
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/proxmox/install.sh)" install.sh --update 105
 ```
 
-Leave out the ID if only one container has the `torrent-stack` tag. The update starts the container if it's stopped and runs `native/install.sh self-update` in it, then prints the status of each service. `self-update` is the same on Proxmox and Incus, and there's a short command for it. In the Proxmox host's shell:
+Leave out the ID if only one container has the `torrent-stack` tag. The update starts the container if it's stopped and runs `native/install.sh self-update` in it, then prints the status of each service. The short way, in the Proxmox host's shell:
 
 ```bash
 pct exec 105 -- update
@@ -145,19 +146,19 @@ In the wizard you are also asked whether to remove the unfinished container righ
 
 **Your answers are kept.** As soon as the container exists, the script saves your answers (PUID/PGID, time zone, downloads folder, branch and source) in `/root/torrent-stack-<ID>-settings.env` on the host, root-only. `--resume` reads them, so you don't have to repeat any `TS_*` settings. A `TS_*` variable you do give on the `--resume` command wins over the saved value. The file holds no password and is deleted once the install has finished. If it is missing, `--resume` works the IDs out from the container's config (its `lxc.idmap` lines, or the owner of the downloads folder) and its time zone, and says so.
 
-**Root password.** The password is set as soon as the container has started, before the network check (the most likely place for an install to stop). If the container never started, the password could not be set yet. `--resume` then asks for it again in the wizard, takes it from `TS_ROOT_PASSWORD_FILE`, or, unattended, warns you to set it with `pct exec <ID> -- passwd`.
+**Root password.** The password is set as soon as the container has started, before the network check (the most likely place for an install to stop). If the container never started, the password could not be set yet. `--resume` then asks for it again in the wizard, takes it from `TS_ROOT_PASSWORD_FILE`, or, unattended, warns you to set it with `pct exec <ID> -- passwd`. The launchpad's password goes the same way, with `TS_LAUNCHPAD_PASSWORD_FILE`; without that file, an unattended `--resume` makes a random one.
 
 When the in-container installer itself failed, its output is kept in `/root/torrent-stack-<ID>-install.log` on the host (root-only). It may contain the first-run login, so delete it once you've looked. A later successful install or `--resume` of that container deletes it for you.
 
 ## Lost the launchpad login
 
-Inside the container, see whether `/root/torrent-stack.creds` is still there. If not, make a new login:
+A random password from the install is still in `/root/torrent-stack.creds` in the container, unless you deleted that file. Otherwise set a new one:
 
 ```bash
 pct exec 105 -- bash /opt/torrent-stack/native/install.sh reset-login
 ```
 
-It prints the new password once, saves it in `/root/torrent-stack.creds` in the container, and restarts the launchpad so the new password works right away. Until you set a real qBittorrent login, FileBrowser uses the same new password.
+It asks for a password (press Enter for a random one) and restarts the launchpad. Until you set a real qBittorrent login, FileBrowser uses the same new password.
 
 ## Uninstall
 
@@ -183,6 +184,7 @@ Without a terminal, or with `TS_UNATTENDED=1`, the script asks nothing and takes
 | `TS_ROOTFS_STORAGE`, `TS_TEMPLATE_STORAGE` | storage IDs |
 | `TS_BRIDGE`, `TS_VLAN`, `TS_IP`, `TS_GATEWAY`, `TS_DNS` | network |
 | `TS_ROOT_PASSWORD_FILE` | a file holding the root password (`chmod 600` it). Passwords are never taken from the command line. |
+| `TS_LAUNCHPAD_PASSWORD_FILE` | a file holding the password you want for the launchpad: 8 to 72 characters, no accents. Without it you get a random one, shown at the end. |
 | `TS_SSH_KEY_FILE` | a file of SSH public keys |
 | `TS_TZ`, `TS_PUID`, `TS_PGID`, `TS_ONBOOT` | time zone, user/group IDs, start on boot (1/0) |
 | `TS_DOWNLOADS_HOST_PATH`, `TS_DOWNLOADS_MAPPING` | host downloads folder; `shift` or `idmap` |

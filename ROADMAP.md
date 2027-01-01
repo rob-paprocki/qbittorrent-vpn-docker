@@ -18,7 +18,6 @@ If the stack runs on a [docker-pve](https://github.com/rob-paprocki/docker-pve) 
 - **Unraid's `--update`** doesn't re-check the qBittorrent password the way `--apply` does.
 - **Native mode, hand edits.** A password edited by hand into `.env` and applied with `native/install.sh apply`, without the editor, isn't checked.
 - **Two different minimums.** Unraid's and Synology's `--apply` want 8 characters, while the editor accepts 5 bytes.
-- **A misleading message.** `scripts/setup.sh` and the editor's startup message say the password is saved to `credentials.json`, but only a hash of it is.
 - **Test and CI tidiness.** The TrueNAS CI step leaves a `__pycache__` folder, the TrueNAS test scripts leave their work folder in `/tmp`, and two test scripts can hang if stdin is a pipe.
 
 ## How to suggest something

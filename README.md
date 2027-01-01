@@ -8,25 +8,23 @@
 
 This stack runs qBittorrent and Jackett so that they reach the internet only through your VPN, and keeps the VPN's forwarded port in qBittorrent so your torrents seed.
 
-If you run a home server or NAS and don't want your torrent client to show your own IP address, this stack does what you'd otherwise do by hand: it puts the apps inside a VPN container's network, copies the VPN's forwarded port into qBittorrent every time it changes, and connects qBittorrent's search to Jackett. One page, the launchpad, shows what's running and downloading, opens the apps and holds the settings.
-
-One-line installers set it up on any Linux host with Docker, and on Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS. It was made for the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, where [Dockhand](https://dockhand.pro) keeps the images up to date.
-
-## Highlights
-
-- **The VPN or nothing.** qBittorrent, Jackett and FlareSolverr share [Gluetun](https://github.com/qdm12/gluetun)'s network and have none of their own. If the VPN drops, they lose their connection instead of falling back to yours.
-- **Torrents keep seeding.** Gluetun hands every new forwarded port to qBittorrent.
-- **Discord messages, if you want them**, for a new forwarded port, [finished downloads](platforms/docker/README.md#download-messages) and [the VPN coming back](platforms/docker/README.md#vpn-messages). A native install can also report [failed services and updates](native/README.md#service-messages).
-- **One page for all of it.** The launchpad shows whether the VPN is connected, which apps run, what's downloading and how full the disk is. Every app opens from there.
-- **A web form instead of config files.** The launchpad's Settings tab writes `.env`, sets qBittorrent's login, connects its search to Jackett, and restarts only what a change affects.
-- **Seven one-line installers**, one of them for any Linux host with Docker.
-- **Image updates** come from Dockhand, the platform's own updater or the stack's optional Watchtower. Native installs can update themselves once a day, to versions pinned here.
-- **FileBrowser shows only the downloads**, never `.env` or the app configs.
+It's for a home server or NAS. The page you use day to day is the launchpad: it says whether the VPN is up, what's downloading and how full the disk is, and it opens the apps. The setup is a form on its second tab.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/launchpad-dark.png">
   <img alt="The launchpad after signing in. At the top: VPN connected, Netherlands. The qBittorrent tile shows 18 MB/s downloading, 2.1 MB/s uploading, 3 downloads and 14 seeding. The FileBrowser tile shows 11 GB free, with a bar for the space the downloads take. Tiles for Jackett, with 6 indexers, and for Byparr say Running. Below are lists of the current downloads and the newest files." src="docs/images/launchpad-light.png">
 </picture>
+
+One-line installers set it up on any Linux host with Docker, and on Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS. It was made for the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, where [Dockhand](https://dockhand.pro) keeps the images up to date.
+
+## Highlights
+
+- If the VPN drops, qBittorrent, Jackett and the Cloudflare solver have no internet at all. They use [Gluetun](https://github.com/qdm12/gluetun)'s network and have none of their own.
+- A forwarded port changes when the VPN reconnects. Gluetun hands each new one to qBittorrent.
+- Saving the form writes `.env`, sets qBittorrent's login, connects its search to Jackett and restarts only what the change affects.
+- Discord messages, if you want them: a new forwarded port, [finished downloads](platforms/docker/README.md#download-messages) and [the VPN coming back](platforms/docker/README.md#vpn-messages). A native install can also report [failed services and updates](native/README.md#service-messages).
+- Image updates come from Dockhand, the platform's own updater or the stack's optional Watchtower. Native installs can update themselves once a day, to versions pinned here.
+- FileBrowser sees the downloads folder but not `.env` or the app configs.
 
 **Does not:** seed through providers that lack port forwarding in Gluetun (NordVPN, Mullvad and AirVPN connect, but nothing seeds), or run anywhere but on a Linux host.
 
@@ -39,17 +37,17 @@ One-line installers set it up on any Linux host with Docker, and on Proxmox VE, 
 
 The diagram's Mermaid source is [`docs/images/architecture.mmd`](docs/images/architecture.mmd).
 
-1. Gluetun connects to your VPN provider. qBittorrent, Jackett and FlareSolverr share its network (`network_mode: service:gluetun`), so their traffic goes through the tunnel or nowhere.
+1. Gluetun connects to your VPN provider. qBittorrent, Jackett and the Cloudflare solver share its network (`network_mode: service:gluetun`), so their traffic can only go through the tunnel.
 2. Their web UIs are published on the `gluetun` container. The default ports are 8090 for qBittorrent with [VueTorrent](https://github.com/VueTorrent/VueTorrent), 9117 for Jackett and 8191 for the Cloudflare solver.
 3. When the VPN assigns a forwarded port, Gluetun runs `update-qbittorrent.sh`, which logs in to qBittorrent and sets it as the listening port. If qBittorrent isn't up yet, the script keeps trying in the background.
 4. qBittorrent searches through Jackett at `127.0.0.1:9117`. Jackett passes sites behind a Cloudflare challenge to the solver, which is [Byparr or FlareSolverr](platforms/docker/README.md#the-cloudflare-solver).
 5. FileBrowser (8081) has its own network and shows only the downloads.
-6. The launchpad (9191) runs on the host. It shows what the apps are doing, and its Settings tab edits `.env` and restarts what a change affects. The torrent apps can't open it.
+6. The launchpad (9191) runs on the host, and the torrent apps can't open it.
 7. Native mode on Proxmox VE and Incus runs the same apps as systemd units in one Debian 13 container. Its network stays up when Gluetun stops, so an nftables kill switch lets the apps out only through the tunnel ([native/README.md](native/README.md)).
 
 ## Prerequisites
 
-Every platform needs **a VPN provider that supports port forwarding through Gluetun**. The port-update flow depends on it. Gluetun currently covers ProtonVPN, Private Internet Access, Perfect Privacy and PrivateVPN. NordVPN, Mullvad and AirVPN are not supported on this path: the stack will connect, but qBittorrent's listen port will stay at 0 and nothing will seed. Gluetun's wiki has [the current list](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/vpn-port-forwarding.md).
+Every platform needs **a VPN provider that supports port forwarding through Gluetun**. Gluetun does this for ProtonVPN, Private Internet Access, Perfect Privacy and PrivateVPN. With NordVPN, Mullvad or AirVPN the stack connects, but qBittorrent's listening port stays at 0 and nothing seeds. Gluetun's wiki has [the current list](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/vpn-port-forwarding.md).
 
 From your provider you need the WireGuard private key and address, or an OpenVPN user name and password. ProtonVPN users on OpenVPN add `+pmp` to the user name to get port forwarding.
 
@@ -101,7 +99,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent
 
 The one-liners install from `main`. With no terminal, an installer reads `TS_*` variables instead of asking. `TS_REF=<branch or tag>` installs a version other than `main`, and `TS_SOURCE_DIR=/path/to/checkout` uses a local copy. Options go after the quoted command, as in `bash -c "$(curl ...)" install.sh --help` (`install.sh` is only the name bash gives the script).
 
-On Proxmox VE there are two ways to run it. The Proxmox installer puts the stack in one unprivileged LXC container, without Docker, with the kill switch and pinned versions. Or create a Docker VM with docker-pve and run the Docker installer in it: that suits you if you run other Compose stacks there too, and Dockhand updates the images.
+On Proxmox VE there are two ways to run it. The Proxmox installer puts the stack in one unprivileged LXC container, without Docker, with the kill switch and pinned versions. Or create a Docker VM with docker-pve and run the Docker installer in it, which makes sense if you run other Compose stacks too. Dockhand then updates the images.
 
 ## Quick start
 
@@ -117,7 +115,7 @@ As root:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/docker/install.sh)"
 ```
 
-It puts the stack in `/opt/stacks/torrent-stack` and starts the launchpad as a background service. It prints a password for the user `admin`, once. Write it down. If something is missing on the host, the installer says what to install and stops. To do the same steps by hand, see [the Docker guide](platforms/docker/README.md#by-hand).
+It puts the stack in `/opt/stacks/torrent-stack` and starts the launchpad as a background service. It asks for a password for the user `admin`; press Enter for a random one, which it prints once. If something is missing on the host, the installer says what to install and stops. To do the same steps by hand, see [the Docker guide](platforms/docker/README.md#by-hand).
 
 Open `http://<host>:9191`, choose **Settings** and log in. Fill in your VPN details and a qBittorrent user and password, then press **Preview changes** and **Apply**. That writes `.env`, sets qBittorrent's login and its Jackett search, and starts the stack. The first Apply downloads every image, so give it a few minutes. It refuses a password FileBrowser can't use (see [the FAQ](#troubleshooting-and-faq)).
 
@@ -159,7 +157,7 @@ The web UIs, at `http://<host>:<port>`:
 | Jackett | 9117 | none until you set one |
 | Cloudflare solver | 8191 | none; Jackett uses it |
 | FileBrowser | 8081 | `admin`, qBittorrent password |
-| Launchpad | 9191 | `admin`, printed password; none for the overview |
+| Launchpad | 9191 | `admin`, password from the install; none for the overview |
 
 On Proxmox VE and Incus the launchpad also answers on port 80 of the container, so `http://<container-ip>` is enough. TrueNAS and CasaOS don't run it, and on Unraid and Synology it's optional; their guides say how to change settings there.
 
@@ -261,7 +259,9 @@ It names the reason above the form, which still holds what you typed. Usually it
 <details>
 <summary>I lost the launchpad's password</summary>
 
-With plain Docker, delete `configs/env-editor/credentials.json` in the stack folder and run `./scripts/setup.sh` again; it prints a new one. In native mode, run `bash /opt/torrent-stack/native/install.sh reset-login` inside the container. The launchpad only keeps a hash, so the old password can't be read back.
+With plain Docker, run `./scripts/setup.sh --reset-login` in the stack folder. In native mode, run `bash /opt/torrent-stack/native/install.sh reset-login` inside the container. Both ask for a new password; press Enter for a random one.
+
+If you still know it, you can change it at the bottom of the Settings tab.
 
 </details>
 

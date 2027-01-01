@@ -6,29 +6,28 @@
 
 {% if failed %}
 <section class="card">
-  <p>Your settings are in <code>.env</code>, but Docker reported a problem; the end of the log says which. Once it is solved (when an image could not be downloaded, wait a few minutes), press <strong>Preview changes</strong> and <strong>Apply again</strong>.</p>
+  <p>Your settings are saved, but {{ "the installer" if native else "Docker" }} reported a problem. The end of the log says which.
+  {%- if not native %} If an image could not be downloaded, wait a few minutes.{% endif %} Then open Settings and press <strong>Preview changes</strong> and <strong>Apply again</strong>.</p>
+</section>
+{% elif services %}
+<section class="card">
+  <p>The apps need about 20 seconds to come back. The launchpad shows when they run.</p>
+  <p>On a new install, open Jackett next and add the sites to search, with <strong>Add indexer</strong>. qBittorrent's search uses them.</p>
 </section>
 {% endif %}
 
 <section class="card">
+  <h2>Log</h2>
   <pre class="log">{% for line in log %}{{ line }}
 {% endfor %}</pre>
-</section>
-
-{% if services and not failed %}
-<section class="card">
-  <h2>Next</h2>
-  <p>The apps need about 20 seconds to come back. The <a href="{{ url_for('launchpad') }}">Launchpad</a> shows when they run, and opens them.</p>
-  <p>New here? Add the sites to search in <strong>Jackett</strong>, with <em>Add indexer</em>. qBittorrent's search uses them.</p>
   {%- if native %}
-  <p class="dim small">In the container, <code>bash native/install.sh status</code> lists every service, and <code>journalctl -u torrent-&lt;service&gt;</code> has its log.</p>
+  <p class="dim small">For more, in the container: <code>bash native/install.sh status</code> lists every service, and <code>journalctl -u torrent-&lt;service&gt;</code> has its log.</p>
   {%- endif %}
 </section>
-{% endif %}
 
 <div class="actions">
   <a href="{{ url_for('form_page') }}" class="button">Back to Settings</a>
-  <a href="{{ url_for('launchpad') }}" class="button primary">Open the Launchpad</a>
+  <a href="{{ url_for('launchpad') }}" class="button primary">Open the launchpad</a>
 </div>
 
 {% endblock %}

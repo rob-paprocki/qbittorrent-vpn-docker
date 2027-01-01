@@ -1,6 +1,8 @@
 # Docker Compose on any Linux host
 
-This guide sets the stack up with plain Docker Compose. A one-line installer fetches this repository and starts the launchpad, a web page that shows what the apps are doing. Its Settings tab writes `.env`, seeds the apps' first logins and starts the containers. It is the way to go on the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, which also installs [Dockhand](https://dockhand.pro) to manage and update the stacks in `/opt/stacks/` (with Dockge as an option). It works on any other Linux host with Docker too.
+This guide sets the stack up with plain Docker Compose. A one-line installer fetches this repository and starts the launchpad, a web page that shows what the apps are doing. Its Settings tab writes `.env`, seeds the apps' first logins and starts the containers.
+
+Any Linux host with Docker will do. Use it on the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, which also installs [Dockhand](https://dockhand.pro) to manage and update the stacks in `/opt/stacks/` (with Dockge as an option).
 
 Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS have installers of their own: see [Choose your platform](../../README.md#choose-your-platform) in the main README.
 
@@ -27,7 +29,7 @@ The installer:
 
 1. checks what is listed under [Before you start](#before-you-start). If something is missing, it says what to install and stops. It installs no packages itself;
 2. clones the repository into `/opt/stacks/torrent-stack` and creates `configs/filebrowser` and `downloads/incomplete` there. `configs` and `downloads` belong to uid and gid 1000 (`PUID` and `PGID`);
-3. installs and starts the launchpad as the systemd service `torrent-stack-launchpad`, on port 9191, and prints a password for the user `admin`, once. On a host without systemd the launchpad runs in your terminal instead, until you press Ctrl+C.
+3. installs and starts the launchpad as the systemd service `torrent-stack-launchpad`, on port 9191. It asks for a password for the user `admin`; press Enter for a random one, which it prints once. On a host without systemd the launchpad runs in your terminal instead, until you press Ctrl+C.
 
 It stops without changing anything when the folder holds something else, or when the host already has containers of a `torrent-stack` project from another folder. If the download fails or you stop it, no half-made folder stays behind.
 
@@ -71,7 +73,7 @@ mkdir -p configs/filebrowser downloads/incomplete
 chown -R 1000:1000 configs downloads
 
 # Start the launchpad. The first run creates a
-# Python venv (~10 MB), prints an admin password
+# Python venv (~10 MB), asks for an admin password
 # once and installs a systemd service that
 # serves the page on :9191.
 ./scripts/setup.sh
@@ -79,7 +81,7 @@ chown -R 1000:1000 configs downloads
 
 ### The launchpad
 
-Open `http://<host>:9191` in a browser (`<host>` is the machine's address). The first page shows the VPN's state and country, a tile for each app, and how full the disk with your downloads is. Click a tile to open the app. After **Sign in**, with `admin` and the printed password, it also lists the names of what's downloading and your newest files; a file's name opens it in FileBrowser.
+Open `http://<host>:9191` in a browser (`<host>` is the machine's address). The first page shows the VPN's state and country, a tile for each app, and how full the disk with your downloads is. Click a tile to open the app. After **Sign in**, as `admin`, it also lists the names of what's downloading and your newest files; a file's name opens it in FileBrowser.
 
 | A tile says | Meaning |
 |---|---|
@@ -114,7 +116,9 @@ Keep `$` out of `.env` while you use the Settings tab. Each **Apply** writes eve
 
 ### Lost the launchpad login
 
-Delete `configs/env-editor/credentials.json` (in the repository folder, whatever `CONFIG_PATH` is) and run `./scripts/setup.sh`. It makes a new password and prints it once. `ENV_EDITOR_USER=<name>` on that run picks a user name other than `admin`. The launchpad keeps only a bcrypt hash of the password, so the old one can't be read back.
+Run `./scripts/setup.sh --reset-login`. It asks for a new password; press Enter for a random one, which it prints once. `ENV_EDITOR_USER=<name>` on that run picks a user name other than `admin`. The launchpad keeps only a bcrypt hash of the password (in `configs/env-editor/credentials.json`), so the old one can't be read back.
+
+If you still know the password, change it at the bottom of the Settings tab. It can have 8 to 72 characters: unaccented letters, digits, the usual symbols and spaces.
 
 ### Add indexers
 
@@ -192,8 +196,6 @@ docker compose --profile watchtower down
 Then delete the stack folder. It holds `.env`, `configs/` and, with the default paths, your downloads, so move those out first if you want to keep them.
 
 ## Doing it manually (without the launchpad)
-
-You can skip the launchpad and set everything up by hand. The stack runs without it.
 
 * **`.env`**: `cp .env.example .env`, edit in `$EDITOR`. Set `QBITTORRENT_PASSWORD` to the password you will give qBittorrent **before the first `docker compose up`**: FileBrowser takes it as its admin password at every start, and `your_qbit_password` from `.env.example` is public. Nothing checks it on this path, so keep to FileBrowser's rules yourself: 5 to 72 bytes, not `admin` (see [FileBrowser](#filebrowser)).
 * **Folders**: `mkdir -p configs/filebrowser downloads/incomplete` (with another `CONFIG_PATH` or `DOWNLOADS_PATH`, the same folders there) and give them to PUID/PGID, as in [Setup](#setup).
@@ -307,13 +309,11 @@ Some indexers sit behind a Cloudflare check that Jackett can't pass by itself. A
 
 FlareSolverr 3.5.2 has failed Cloudflare's check since December 2026 ([its issue](https://github.com/FlareSolverr/FlareSolverr/issues/1835)). To switch, open the launchpad's Settings tab, pick the other one under **Cloudflare solver** and press **Apply**. By hand, change `SOLVER_IMAGE` in `.env` and run `docker compose up -d flaresolverr`. The VPN and the other apps keep running, and Jackett needs no change.
 
-Things to know:
-
-* **The service is called `flaresolverr` either way**, on port 8191, and Jackett's setting is still named "FlareSolverr API URL". Both apps answer the same requests.
-* **`:main` is Byparr's development build.** The last release, 3.1.1, leaves browsers running after a failed check, and they add up until the memory is full ([its issue](https://github.com/ThePhaseless/Byparr/issues/462)). That's fixed in `:main`. The price is that an image update can bring an untested change.
-* **It gets 2 GB of memory at most** (`mem_limit` in `compose.yaml`). In our tests one solve needed up to 1.6 GB and two at once 1.8 GB. If your Docker dashboard reports that `flaresolverr` ran out of memory, `docker compose restart flaresolverr` clears it.
-* **Don't point a monitor at `/health` of Byparr 3.1.1.** That release opens a whole browser for every such request.
-* **Native installs have the same menu**, and run the program itself instead of an image ([native/README.md](../../native/README.md#the-other-components)).
+* The service is called `flaresolverr` either way, on port 8191, and Jackett's setting is still named "FlareSolverr API URL". Both apps answer the same requests.
+* `:main` is Byparr's development build. The last release, 3.1.1, leaves browsers running after a failed check, and they add up until the memory is full ([its issue](https://github.com/ThePhaseless/Byparr/issues/462)). That's fixed in `:main`, but an image update can bring an untested change.
+* It gets 2 GB of memory at most (`mem_limit` in `compose.yaml`). In our tests one solve needed up to 1.6 GB and two at once 1.8 GB. If your Docker dashboard reports that `flaresolverr` ran out of memory, `docker compose restart flaresolverr` clears it.
+* Don't point a monitor at `/health` of Byparr 3.1.1. That release opens a whole browser for every such request.
+* Native installs have the same menu, and run the program itself instead of an image ([native/README.md](../../native/README.md#the-other-components)).
 
 ### Ports inside and outside the stack
 

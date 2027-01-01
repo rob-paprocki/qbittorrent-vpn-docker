@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# Field metadata, order mirrors .env.example
+# Field metadata
 # ---------------------------------------------------------------------------
 
 # Gluetun providers that this stack's port-forward integration needs.
@@ -55,95 +55,62 @@ def solver_name(image: str) -> str | None:
     name = (image or WHEN_MISSING["SOLVER_IMAGE"]).split("@")[0].rsplit("/", 1)[-1].split(":")[0]
     return name if name in ("byparr", "flaresolverr") else None
 
+# In the order of the form: what a new install needs comes first.
 FIELDS = [
-    # --- System ---
-    {"name": "PUID", "section": "System", "type": "int", "label": "Container UID",
-     "help": "Host user id the containers run as. 1000 is the first non-root user on Debian/Ubuntu.",
-     "required": True},
-    {"name": "PGID", "section": "System", "type": "int", "label": "Container GID",
-     "help": "Host group id the containers run as.", "required": True},
-    {"name": "TZ", "section": "System", "type": "text", "label": "Timezone",
-     "help": "IANA timezone (e.g. America/New_York) for log timestamps.", "required": True},
-    {"name": "CONFIG_PATH", "section": "System", "type": "path", "label": "Config path",
-     "help": "Host directory for per-service config folders.", "required": True},
-    {"name": "DOWNLOADS_PATH", "section": "System", "type": "path", "label": "Downloads path",
-     "help": "Host directory for completed downloads.", "required": True},
-    {"name": "INCOMPLETE_DOWNLOADS", "section": "System", "type": "path", "label": "Incomplete path",
-     "help": "Host directory for in-progress downloads.", "required": True},
-
     # --- VPN ---
-    {"name": "VPN_TYPE", "section": "VPN", "type": "select", "label": "VPN protocol",
-     "choices": ["wireguard", "openvpn"],
-     "help": "Which protocol Gluetun negotiates with the provider.", "required": True},
-    {"name": "VPN_PROVIDER", "section": "VPN", "type": "select", "label": "VPN provider",
+    {"name": "VPN_PROVIDER", "section": "VPN", "type": "select", "label": "Provider",
      "choices_grouped": [
-         ("Port-forward capable (recommended)", _PF_PROVIDERS),
-         ("Connect-only, no port forwarding", _NON_PF_PROVIDERS),
+         ("With port forwarding (recommended)", _PF_PROVIDERS),
+         ("Without: connects, but nothing seeds", _NON_PF_PROVIDERS),
      ],
-     "help": "Only the port-forward-capable providers let qBittorrent accept incoming peers.",
      "required": True},
-    {"name": "OPENVPN_USER", "section": "VPN", "type": "text", "label": "OpenVPN username",
-     "help": "ProtonVPN: append `+pmp` to enable port forwarding (e.g. `foo+pmp`).",
+    {"name": "VPN_TYPE", "section": "VPN", "type": "select", "label": "Protocol",
+     "choices": ["wireguard", "openvpn"],
+     "choice_labels": {"wireguard": "WireGuard", "openvpn": "OpenVPN"},
+     "required": True},
+    {"name": "OPENVPN_USER", "section": "VPN", "type": "text", "label": "OpenVPN user name",
+     "help": "ProtonVPN: add `+pmp` at the end to get port forwarding.",
      "shown_when": {"VPN_TYPE": "openvpn"}},
     {"name": "OPENVPN_PASSWORD", "section": "VPN", "type": "password", "label": "OpenVPN password",
      "shown_when": {"VPN_TYPE": "openvpn"}},
-    {"name": "OPENVPN_PROTOCOL", "section": "VPN", "type": "select", "label": "OpenVPN transport",
+    {"name": "OPENVPN_PROTOCOL", "section": "VPN", "type": "select", "label": "OpenVPN over",
      "choices": ["udp", "tcp"],
+     "choice_labels": {"udp": "UDP", "tcp": "TCP, slower but gets through more firewalls"},
      "shown_when": {"VPN_TYPE": "openvpn"}},
     {"name": "WIREGUARD_PRIVATE_KEY", "section": "VPN", "type": "password", "label": "WireGuard private key",
-     "help": "Base64-encoded 32-byte key from your provider's WireGuard config.",
+     "help": "The `PrivateKey` line of the WireGuard file from your provider.",
      "shown_when": {"VPN_TYPE": "wireguard"}},
-    {"name": "WIREGUARD_ADDRESSES", "section": "VPN", "type": "text", "label": "WireGuard addresses",
-     "help": "The `Address` line from your WireGuard config (e.g. 198.51.100.2/32).",
+    {"name": "WIREGUARD_ADDRESSES", "section": "VPN", "type": "text", "label": "WireGuard address",
+     "help": "The `Address` line of the same file, such as `198.51.100.2/32`.",
      "shown_when": {"VPN_TYPE": "wireguard"}},
-    {"name": "PORT_FORWARD_ONLY", "section": "VPN", "type": "toggle", "label": "Restrict to PF servers",
-     "help": "`on` picks only servers that advertise port forwarding."},
-    {"name": "VPN_PORT_FORWARDING", "section": "VPN", "type": "toggle", "label": "Enable port forwarding",
-     "help": "`on` runs the port-forward script after each reconnect."},
-    {"name": "SERVER_COUNTRIES", "section": "VPN", "type": "text", "label": "Exit countries",
-     "help": "Comma-separated country names (e.g. `Switzerland,Netherlands`)."},
-
-    # --- Cloudflare solver (a native install has no images: there this only
-    # says which of the two programs to run, see solver_name) ---
-    {"name": "SOLVER_IMAGE", "section": "Cloudflare solver", "type": "select",
-     "label": "Solver",
-     "choices": [BYPARR_IMAGE, FLARESOLVERR_IMAGE],
-     "choice_labels": {BYPARR_IMAGE: "Byparr", FLARESOLVERR_IMAGE: "FlareSolverr"},
-     "help": "Gets Jackett past Cloudflare's checks. FlareSolverr has failed the current one "
-             "since December 2026; you can switch back here once it is fixed. With "
-             "Docker, the first switch to Byparr downloads its image (2 GB of disk).",
-     "required": True},
-
-    # --- Ports ---
-    {"name": "QBIT_WEBUI_PORT", "section": "Ports", "type": "port", "label": "qBittorrent WebUI port",
-     "required": True},
-    {"name": "JACKETT_PORT", "section": "Ports", "type": "port", "label": "Jackett port",
-     "required": True},
-    {"name": "FLARESOLVERR_PORT", "section": "Ports", "type": "port", "label": "Cloudflare solver port",
-     "required": True},
-    {"name": "FILEBROWSER_PORT", "section": "Ports", "type": "port", "label": "FileBrowser port",
-     "required": True},
+    {"name": "SERVER_COUNTRIES", "section": "VPN", "type": "text", "label": "Countries to connect through",
+     "optional": True,
+     "help": "In English, separated by commas: `Switzerland,Netherlands`. Empty means any."},
+    {"name": "VPN_PORT_FORWARDING", "section": "VPN", "type": "toggle", "label": "Port forwarding",
+     "switch": "Get a port from the VPN and give it to qBittorrent",
+     "help": "Without one, other people can't connect to you, so nothing seeds."},
+    {"name": "PORT_FORWARD_ONLY", "section": "VPN", "type": "toggle", "label": "Servers",
+     "switch": "Only use servers that have port forwarding"},
 
     # --- qBittorrent ---
-    {"name": "QBITTORRENT_USER", "section": "qBittorrent", "type": "text", "label": "WebUI username",
-     "help": "Used by the port-forward script and seeded into qBittorrent.conf.", "required": True},
-    {"name": "QBITTORRENT_PASSWORD", "section": "qBittorrent", "type": "password", "label": "WebUI password",
-     "help": "Hashed into qBittorrent.conf (PBKDF2) on Apply. Also FileBrowser's password for "
-             "user `admin`: FileBrowser sets it from this value every time it starts. "
-             "5 to 72 bytes (letters outside A-Z take 2 to 4 bytes each), not `admin`; "
-             "with Docker Compose also no `$`.",
+    {"name": "QBITTORRENT_USER", "section": "qBittorrent", "type": "text", "label": "User name",
      "required": True},
-    {"name": "SCRIPT_NOTIFY_URL", "section": "qBittorrent", "type": "url", "label": "Discord webhook URL",
-     "help": "Where the stack posts its messages: the URL Discord gives you, or "
-             "discord://ID/TOKEN. Leave blank for no notifications."},
-    {"name": "NOTIFY_EVENTS", "section": "qBittorrent", "type": "checklist",
+    {"name": "QBITTORRENT_PASSWORD", "section": "qBittorrent", "type": "password", "label": "Password",
+     "help": "FileBrowser gets the same one, with the user name `admin`. 5 to 72 characters "
+             "(a letter with an accent counts as two or more), not `admin`, and with Docker no `$`.",
+     "required": True},
+
+    # --- Messages ---
+    {"name": "SCRIPT_NOTIFY_URL", "section": "Discord messages", "type": "url", "label": "Webhook URL",
+     "optional": True,
+     "help": "From the channel's settings in Discord: **Integrations > Webhooks**. Empty means no messages."},
+    {"name": "NOTIFY_EVENTS", "section": "Discord messages", "type": "checklist",
      "label": "Messages to send", "choices": list(NOTIFY_EVENTS),
-     "choice_labels": {"port": "port: the forwarded port was set, or could not be",
+     "choice_labels": {"port": "port: qBittorrent got a new port, or couldn't",
                        "download": "download: a download finished",
                        "vpn": "vpn: connected, back after an outage, or another public IP",
-                       "service": "service: a service failed, or an update finished "
-                                  "(Proxmox VE and Incus only)"},
-     "help": "Only used with a webhook above. Tick none for no messages."},
+                       "service": "service: an app failed, or an update finished "
+                                  "(Proxmox VE and Incus only)"}},
 
     # "only": the mode a field is shown in. The other mode doesn't read the
     # key; saving there leaves its value in .env alone (app.py).
@@ -152,35 +119,68 @@ FIELDS = [
      "only": "native", "label": "Install updates every day",
      "choices": ["", *_HOURS],
      "choice_labels": {"": "off, I type update in the container myself", **_HOURS},
-     "help": "Does what `update` does: this stack, its apps and Debian's packages. "
-             "An app that gets a new version restarts, so downloads can pause for a "
-             "moment. A new major version is left for you. For a message when something "
-             "was installed or went wrong, tick `service` under Messages to send; a day with "
-             "nothing new sends none."},
+     "help": "Updates this stack, its apps and Debian's packages, as `update` does. An app with "
+             "a new version restarts, so downloads can pause for a moment. A new major version "
+             "waits for you. For a message about it, tick `service` above."},
+
+    # --- Cloudflare solver (a native install has no images: there this only
+    # says which of the two programs to run, see solver_name) ---
+    {"name": "SOLVER_IMAGE", "section": "Cloudflare solver", "type": "select",
+     "label": "Solver",
+     "choices": [BYPARR_IMAGE, FLARESOLVERR_IMAGE],
+     "choice_labels": {BYPARR_IMAGE: "Byparr", FLARESOLVERR_IMAGE: "FlareSolverr"},
+     "help": "Gets Jackett past Cloudflare's checks. FlareSolverr has failed the current one "
+             "since December 2026; you can switch back here once it's fixed. With "
+             "Docker, the first switch to Byparr downloads 2 GB.",
+     "required": True},
 
     # --- Watchtower ---
     {"name": "COMPOSE_PROFILES", "only": "docker", "section": "Watchtower", "type": "select",
      "label": "Run Watchtower",
      "choices": ["", "watchtower"],
-     "choice_labels": {"": "off, Dockhand or another updater handles image updates",
-                       "watchtower": "on, this stack's own Watchtower updates it"},
-     "help": "Off on the docker-pve VM, where Dockhand applies image updates. "
-             "The settings below only apply while this is on."},
-    {"name": "WATCHTOWER_NOTIFICATION_URL", "only": "docker",
-     "section": "Watchtower", "type": "text",
-     "label": "Shoutrrr notification URL",
-     "help": "e.g. discord://token@webhook_id, scheme auto-detected."},
-    {"name": "WATCHTOWER_NOTIFICATION_LEVEL", "only": "docker",
-     "section": "Watchtower", "type": "select",
-     "label": "Notification level", "choices": ["debug", "info", "warn"],
-     "help": "`debug` pings on every image check; `info` only on updates/errors."},
-    {"name": "WATCHTOWER_TITLE_TAG", "only": "docker",
-     "section": "Watchtower", "type": "text",
-     "label": "Notification title prefix"},
+     "choice_labels": {"": "off, Dockhand or something else does that",
+                       "watchtower": "on, this stack's own Watchtower updates the images"},
+     "help": "Leave it off on a docker-pve VM: Dockhand updates the images there. "
+             "The settings below only count while this is on."},
     {"name": "WATCHTOWER_SCHEDULE", "only": "docker",
      "section": "Watchtower", "type": "text",
-     "label": "Watchtower cron",
-     "help": "6-field cron (seconds included) for the Watchtower sweep."},
+     "label": "When to check",
+     "help": "Cron with six fields, seconds first: `0 30 15 * * *` is 15:30 every day."},
+    {"name": "WATCHTOWER_NOTIFICATION_URL", "only": "docker",
+     "section": "Watchtower", "type": "text",
+     "label": "Where to send messages", "optional": True,
+     "help": "A Shoutrrr URL. For Discord: `discord://token@webhook_id`."},
+    {"name": "WATCHTOWER_NOTIFICATION_LEVEL", "only": "docker",
+     "section": "Watchtower", "type": "select",
+     "label": "Messages about", "choices": ["debug", "info", "warn"],
+     "choice_labels": {"debug": "every check", "info": "updates and problems", "warn": "problems"}},
+    {"name": "WATCHTOWER_TITLE_TAG", "only": "docker",
+     "section": "Watchtower", "type": "text",
+     "label": "Title of the messages"},
+
+    # --- Folders and system ---
+    {"name": "DOWNLOADS_PATH", "section": "Folders and system", "type": "path", "label": "Finished downloads",
+     "required": True},
+    {"name": "INCOMPLETE_DOWNLOADS", "section": "Folders and system", "type": "path",
+     "label": "Downloads in progress", "required": True},
+    {"name": "CONFIG_PATH", "section": "Folders and system", "type": "path", "label": "The apps' settings",
+     "required": True},
+    {"name": "TZ", "section": "Folders and system", "type": "text", "label": "Time zone",
+     "help": "Such as `America/New_York`.", "required": True},
+    {"name": "PUID", "section": "Folders and system", "type": "int", "label": "User ID of the apps",
+     "help": "Downloaded files belong to this user.", "required": True},
+    {"name": "PGID", "section": "Folders and system", "type": "int", "label": "Group ID of the apps",
+     "required": True},
+
+    # --- Ports ---
+    {"name": "QBIT_WEBUI_PORT", "section": "Ports", "type": "port", "label": "qBittorrent",
+     "required": True},
+    {"name": "JACKETT_PORT", "section": "Ports", "type": "port", "label": "Jackett",
+     "required": True},
+    {"name": "FLARESOLVERR_PORT", "section": "Ports", "type": "port", "label": "Cloudflare solver",
+     "required": True},
+    {"name": "FILEBROWSER_PORT", "section": "Ports", "type": "port", "label": "FileBrowser",
+     "required": True},
 ]
 
 FIELD_BY_NAME = {f["name"]: f for f in FIELDS}

@@ -7,34 +7,34 @@
 
 <div class="page-head">
   <h1>{{ "Not saved" if problem else "Settings" }}</h1>
-  {% if env_exists %}
-  <p>These are saved in <code>{{ env_path }}</code>.</p>
+  {% if problem %}
+  <p>Nothing was saved or restarted. The form still has what you entered.</p>
+  {% elif env_exists %}
+  <p>Saved in <code>{{ env_path }}</code>. The password of this page is <a href="#login">at the end</a>.</p>
   {% else %}
-  <p>Fill these in, then press <strong>Preview changes</strong>. That creates <code>{{ env_path }}</code> and starts nothing yet.</p>
+  <p>Most of this already has a value that works. Enter your VPN details and a qBittorrent password, then press <strong>Preview changes</strong>.</p>
   {% endif %}
 </div>
 
 {% if problem %}
 
-<div class="flash flash-error">These settings cannot be used by {{ "the native install" if native else "the stack" }}, so nothing was saved and nothing was restarted. The form below still holds what you entered: correct what is listed here, then press <strong>Preview changes</strong> again.</div>
-
-<section class="card">
-  <h2>What is wrong</h2>
+<section class="card" role="alert">
+  <h2>What to correct</h2>
   <pre class="log">{{ problem }}</pre>
 </section>
 {% endif %}
 
-<form method="post" action="{{ url_for('preview') }}" id="env-form">
+<form method="post" action="{{ url_for('preview') }}" id="env-form" {% if unsaved %}data-unsaved{% endif %}>
   {% for section, fields in sections.items() %}
-  <section class="card" data-section="{{ section }}">
-    <h2>{{ section }}</h2>
+  <section class="card" aria-labelledby="s-{{ loop.index }}">
+    <h2 id="s-{{ loop.index }}">{{ section }}</h2>
     <div class="fields">
     {% for f in fields %}
     <div class="field"
          {% if f.shown_when %}data-shown-when='{{ f.shown_when|tojson }}'{% endif %}>
       <label for="f-{{ f.name }}">
         {{ f.label }}
-        {% if f.required %}<span class="req">*</span>{% endif %}
+        {% if f.optional %}<span class="optional">optional</span>{% endif %}
         <span class="var">{{ f.name }}</span>
       </label>
 
@@ -59,7 +59,7 @@
         <label class="toggle">
           <input type="checkbox" name="{{ f.name }}" id="f-{{ f.name }}"
                  {% if f.value == "on" %}checked{% endif %}>
-          <span>on</span>
+          <span>{{ f.switch }}</span>
         </label>
 
       {% elif f.type == "checklist" %}
@@ -92,17 +92,39 @@
         <input type="text" name="{{ f.name }}" id="f-{{ f.name }}" value="{{ f.value }}">
       {% endif %}
 
-      {% if f.help %}<p class="help">{{ f.help }}</p>{% endif %}
-      {% if f.note %}<p class="help"><strong>{{ f.note }}</strong></p>{% endif %}
+      {% if f.help %}<p class="help">{{ f.help|marked }}</p>{% endif %}
+      {% if f.note %}<p class="help"><strong>{{ f.note|marked }}</strong></p>{% endif %}
     </div>
     {% endfor %}
     </div>
   </section>
   {% endfor %}
 
-  <div class="actions">
-    <button type="submit" class="primary">Preview changes →</button>
+  <div class="actions stay">
+    <p>Nothing is saved until you press Apply on the next page.</p>
+    <button type="submit" class="primary">Preview changes</button>
   </div>
+</form>
+
+{# A form of its own: it's saved at once, and never part of .env. #}
+<form method="post" action="{{ url_for('change_password') }}" class="card" id="login">
+  <h2>Launchpad password</h2>
+  <p>For this page, with the user name <code>{{ login_user }}</code>. It changes at once, and qBittorrent keeps its own.
+  {%- if filebrowser_keeps %} FileBrowser keeps the password from the install until you set one for qBittorrent.{% endif %}</p>
+  {% if login_problem %}<div class="flash flash-error" role="alert">{{ login_problem }}</div>{% endif %}
+  <input type="text" value="{{ login_user }}" autocomplete="username" hidden>
+  <div class="fields">
+    <div class="field">
+      <label for="login-new">New password</label>
+      <input type="password" name="new" id="login-new" autocomplete="new-password" required minlength="8" maxlength="72">
+      <p class="help">8 characters or more.</p>
+    </div>
+    <div class="field">
+      <label for="login-again">Repeat it</label>
+      <input type="password" name="again" id="login-again" autocomplete="new-password" required>
+    </div>
+  </div>
+  <div class="actions"><button type="submit" class="primary">Change password</button></div>
 </form>
 
 {% endblock %}
@@ -125,6 +147,13 @@
   }
   form.addEventListener("change", refresh);
   refresh();
+
+  // The password form, the tabs and Back leave this page: let the browser ask
+  // first when something here isn't saved.
+  let unsaved = "unsaved" in form.dataset;
+  form.addEventListener("input", () => { unsaved = true; });
+  form.addEventListener("submit", () => { unsaved = false; });
+  window.addEventListener("beforeunload", (e) => { if (unsaved) e.preventDefault(); });
 })();
 </script>
 {% endblock %}

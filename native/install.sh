@@ -15,7 +15,7 @@
 #                           terminal runs this one
 #   apply [service...]      re-render configs from .env, restart services
 #   status                  one line per service
-#   reset-login             new launchpad password (lost login)
+#   reset-login             new password for the launchpad
 #   uninstall [--purge]     remove services, kill switch and programs
 #
 # Copyright (c) 2025-2026 Rob Paprocki. MIT License (see LICENSE).
@@ -45,6 +45,9 @@ TORRENT_USER=torrent
 GLUETUN_USER=gluetun
 ENV_EDITOR_PORT=9191                  # also on port 80: see launchpad_url
 CREDS_FILE=/root/torrent-stack.creds
+# The password somebody chose for the launchpad before the first install, on
+# one line. Read once, then deleted.
+CHOSEN_PASSWORD_FILE=/root/torrent-stack.password
 # `update` in a terminal: runs self-update. Not in /usr/local/bin, which
 # `pct enter` and `pct exec` don't search.
 UPDATE_CMD=/usr/bin/update
@@ -198,8 +201,9 @@ Usage: bash $TS_ROOT/native/install.sh <command>
       --seed=qbit         also re-seed qBittorrent's login from .env
       --no-restart        re-render only
   status                  One line per service: state and version.
-  reset-login             Lost the launchpad login: make a new password,
-                          print it once and save it in $CREDS_FILE.
+  reset-login             Set a new password for the launchpad. In a terminal
+                          it asks for one; press Enter for a random one,
+                          printed once and saved in $CREDS_FILE.
   uninstall [--purge]     Remove services, kill switch and programs. Keeps
                           .env, configs/ and downloads unless --purge
                           (--purge never deletes anything outside $TS_ROOT).
@@ -207,6 +211,8 @@ Usage: bash $TS_ROOT/native/install.sh <command>
 
 Any .env key given as an environment variable on the first install
 (for example TZ=Europe/Berlin PUID=1000) is written into the new .env.
+To choose the launchpad's password, put it in $CHOSEN_PASSWORD_FILE
+(chmod 600) before the first install, which reads and deletes that file.
 EOF
 }
 
@@ -954,26 +960,57 @@ qbit_seeded() {
     as_torrent grep -qE '^(WebUI\\)?Password_PBKDF2=' "${S[config_root]}/qbittorrent/qBittorrent/qBittorrent.conf" 2>/dev/null
 }
 
+# The launchpad's login. NEW_LOGIN is set when this run made or changed it, and
+# FIRST_RUN_PASSWORD only when this run made the password up: one that somebody
+# chose is never printed or kept.
+NEW_LOGIN=""
 FIRST_RUN_PASSWORD=""
+LOGIN_JSON="$TS_ROOT/configs/env-editor/credentials.json"
+
+login_py() { "$(venv_python)" -I "$TS_ROOT/scripts/env-editor/login.py" "$@"; }
+
+# The first line of CHOSEN_PASSWORD_FILE, or nothing.
+chosen_password() {
+    local pw=""
+    [[ ! -f "$CHOSEN_PASSWORD_FILE" ]] || IFS= read -r pw <"$CHOSEN_PASSWORD_FILE" || true
+    printf '%s' "${pw%$'\r'}"
+}
+
+# Before the long part of the install, not after it.
+check_chosen_password() {
+    [[ -f "$CHOSEN_PASSWORD_FILE" && ! -f "$LOGIN_JSON" ]] || return 0
+    chosen_password | python3 -I "$TS_ROOT/scripts/env-editor/login.py" check \
+        || die "the launchpad can't use the password in $CHOSEN_PASSWORD_FILE. Correct it, or delete the file to get a random one."
+}
+
 create_editor_credentials() {
-    local creds="$TS_ROOT/configs/env-editor/credentials.json" pw tmp
-    [[ -f "$creds" ]] && return 0
-    # Created here rather than by the env-editor itself so the password is
-    # shown once on this terminal and never lands in the systemd journal.
-    pw="$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(18))')"
-    tmp="$(mktemp)"
-    printf '%s' "$pw" | "$(venv_python)" -I -c '
-import bcrypt, json, sys
-pw = sys.stdin.buffer.read()
-print(json.dumps({"username": "admin",
-                  "password_hash": bcrypt.hashpw(pw, bcrypt.gensalt()).decode("ascii")}, indent=2))
-' > "$tmp"
-    install -m 0600 "$tmp" "$creds"
-    rm -f "$tmp"
+    if [[ -f "$LOGIN_JSON" ]]; then
+        if [[ -f "$CHOSEN_PASSWORD_FILE" ]]; then
+            rm -f "$CHOSEN_PASSWORD_FILE"
+            msg_warn "The launchpad has a password already, so the one in $CHOSEN_PASSWORD_FILE was not used. Change it in Settings, or with reset-login."
+        fi
+        return 0
+    fi
+    set_login "$(chosen_password)"
+    rm -f "$CHOSEN_PASSWORD_FILE"
+}
+
+# set_login PASSWORD: save the login, with a made-up password when it is empty.
+# Made here and not by the env-editor itself, so the password is shown once on
+# this terminal and never lands in the systemd journal.
+set_login() {
+    local pw="$1" made=""
+    if [[ -z "$pw" ]]; then
+        pw="$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(18))')"
+        made="$pw"
+    fi
+    printf '%s' "$pw" | login_py save "$LOGIN_JSON" || die "the launchpad's password was not set"
     # FileBrowser uses the same password until real qBittorrent
     # credentials are set (see render.py).
     (umask 077; printf '%s\n' "$pw" > "$ETC/bootstrap-password")
-    FIRST_RUN_PASSWORD="$pw"
+    NEW_LOGIN=1 FIRST_RUN_PASSWORD="$made"
+    # It would show the old one.
+    [[ -n "$made" ]] || rm -f "$CREDS_FILE"
 }
 
 write_creds_file() {
@@ -1169,6 +1206,8 @@ install_summary() {
         if [[ -n "$FIRST_RUN_PASSWORD" ]]; then
             echo "  Launchpad first-run login: user admin   password $FIRST_RUN_PASSWORD"
             echo "    (also saved in $CREDS_FILE; delete that file once noted)"
+        elif [[ -n "$NEW_LOGIN" ]]; then
+            echo "  Launchpad login: user admin, with the password you chose"
         elif [[ -f "$CREDS_FILE" ]]; then
             echo "  Launchpad first-run login is in $CREDS_FILE"
         fi
@@ -1178,6 +1217,8 @@ install_summary() {
         if [[ -n "$FIRST_RUN_PASSWORD" ]]; then
             echo "    first-run login:      user admin   password $FIRST_RUN_PASSWORD"
             echo "    (also saved in $CREDS_FILE; delete that file once noted)"
+        elif [[ -n "$NEW_LOGIN" ]]; then
+            echo "    login:                user admin, with the password you chose"
         elif [[ -f "$CREDS_FILE" ]]; then
             echo "    first-run login is in $CREDS_FILE"
         fi
@@ -1232,6 +1273,7 @@ cmd_install() {
     need_root; check_platform; take_lock; read_versions
     msg_info "Installing the torrent stack natively in $TS_ROOT"
     ensure_packages
+    check_chosen_password
     create_env
     load_settings
     stop_if_ids_change
@@ -1242,7 +1284,7 @@ cmd_install() {
     create_editor_credentials
     # The env-editor reads its login only when it starts, so a running one
     # (after credentials.json was deleted) must restart to use the new one.
-    if [[ -n "$FIRST_RUN_PASSWORD" ]] && unit_active env-editor; then
+    if [[ -n "$NEW_LOGIN" ]] && unit_active env-editor; then
         RESTART_AFTER+=(env-editor)
     fi
     ensure_search_plugin
@@ -1573,7 +1615,7 @@ purge_data() {
             *) echo "left in place (outside $TS_ROOT): $p" ;;
         esac
     done
-    rm -f "$TS_ROOT/.env" "$CREDS_FILE"
+    rm -f "$TS_ROOT/.env" "$CREDS_FILE" "$CHOSEN_PASSWORD_FILE"
     echo "deleted $TS_ROOT/.env"
     id -u "$TORRENT_USER" >/dev/null 2>&1 && userdel "$TORRENT_USER" 2>/dev/null || true
     msg_ok "Purged"
@@ -1774,17 +1816,19 @@ cmd_self_update() {
         exec bash "$TS_ROOT/native/install.sh" update
 }
 
-# reset-login: a new env-editor password, for when the old one is lost.
+# reset-login: a new password for the launchpad, typed in or random.
 cmd_reset_login() {
     [[ $# -eq 0 ]] || die "reset-login takes no arguments"
     need_root; check_platform
     [[ "${TS_MODE:-}" != native ]] || die "reset-login is run from a shell in the container, not from the launchpad"
-    take_lock
     [[ -x "$(venv_python)" && -d "$STATE" ]] || die "not installed yet; run: bash $TS_ROOT/native/install.sh install"
+    local pw=""
+    # Before the lock, so a forgotten question holds up no update.
+    if [[ -t 0 && -t 2 ]]; then pw="$(login_py ask)" || exit 1; fi
+    take_lock
     load_settings
-    msg_info "Creating a new launchpad login"
-    rm -f "$TS_ROOT/configs/env-editor/credentials.json"
-    create_editor_credentials
+    msg_info "Setting a new password for the launchpad"
+    set_login "$pw"
     # Until a real qBittorrent login is set, FileBrowser uses the same
     # first-run password: re-render so it gets the new one too.
     render_and_reload
@@ -1794,8 +1838,12 @@ cmd_reset_login() {
     verify_running env-editor
     local ip; ip="$(primary_ip)"; ip="${ip:-<container-ip>}"
     write_creds_file "$ip"
-    msg_ok "New launchpad login:   user admin   password $FIRST_RUN_PASSWORD"
-    echo "    (also saved in $CREDS_FILE; delete that file once noted)"
+    if [[ -n "$FIRST_RUN_PASSWORD" ]]; then
+        msg_ok "New launchpad login:   user admin   password $FIRST_RUN_PASSWORD"
+        echo "    (also saved in $CREDS_FILE; delete that file once noted)"
+    else
+        msg_ok "New launchpad login:   user admin, with the password you chose"
+    fi
     if [[ "${S[qbit_configured]}" != yes ]]; then
         echo "    FileBrowser (user admin) uses the same password until you set a real qBittorrent login; then QBITTORRENT_PASSWORD."
     fi

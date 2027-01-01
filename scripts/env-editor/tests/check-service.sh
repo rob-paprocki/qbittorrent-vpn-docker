@@ -31,6 +31,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Without a terminal setup.sh asks nothing and makes a password up.
+exec </dev/null
+
 PASSED=0 FAILED=0
 check() {  # check WHAT COMMAND...
   local what="$1"; shift
@@ -79,6 +82,14 @@ if OUT="$(ENV_EDITOR_BIND=127.0.0.1:19193 "$STACK/scripts/setup.sh" 2>&1)"; then
 check "doesn't take it for the service" test "$STATUS" != 0
 check "says to close it" has "$OUT" "close it there with Ctrl+C"
 kill "$TAKEN"; wait "$TAKEN" 2>/dev/null || true
+
+echo "== a new password"
+OUT="$("$STACK/scripts/setup.sh" --reset-login 2>&1)" || { echo "$OUT"; exit 1; }
+NEW="$(sed -n 's/^ *password: *//p' <<<"$OUT")"
+URL="$(sed -n 's/^ *Open //p' <<<"$OUT")"
+check "prints another one" test -n "$NEW" -a "$NEW" != "$PASSWORD"
+check "which works" is "$(code -u "admin:$NEW" "$URL/settings")" 200
+check "and the old one doesn't" is "$(code -u "admin:$PASSWORD" "$URL/settings")" 401
 
 echo "== a port that is taken"
 python3 -m http.server --bind 127.0.0.1 19192 >/dev/null 2>&1 & TAKEN=$!

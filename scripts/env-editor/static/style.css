@@ -1,4 +1,5 @@
-/* Every colour is a pair: light-dark(light, dark), after the reader's theme. */
+/* Every color is a pair: light-dark(light, dark), after the reader's theme or
+   the one picked at the top (theme.js). */
 :root {
   color-scheme: light dark;
   --sky: light-dark(#f7d9b8, #16233a);
@@ -20,8 +21,12 @@
   --bad: light-dark(#b3261e, #ff9184);
   --fill: light-dark(#1f7f8c, #69bfcb);
   --on-fill: light-dark(#ffffff, #0b1526);
+  --edge: light-dark(#7a8f8f, #6f86a3);
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
+
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
 
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
@@ -47,13 +52,20 @@ a { color: inherit; }
 .tabs a:hover { background: #ffffff33; }
 .tabs a[aria-current] { background: var(--ink); color: var(--sky2); }
 .tabs :focus-visible { outline-color: var(--ink); outline-offset: 2px; }
-.tabs .in-out { margin-left: auto; background: var(--tile); }
+.tabs .in-out { background: var(--tile); }
 .tabs .in-out:hover { background: var(--hover); }
+
+.themes { display: flex; margin-left: auto; padding: 4px; border-radius: 22px; background: var(--tile); }
+.tabs .themes button { min-height: 36px; padding: 4px 12px; border-radius: 18px; font-size: 15px; }
+.tabs .themes button:hover { background: var(--hover); }
+.tabs .themes button[aria-pressed=true] { background: var(--ink); color: var(--tile); }
 
 /* --- launchpad --- */
 .top { min-height: clamp(130px, 17vw, 190px); padding-bottom: 20px; }
 #vpn { margin: 12px 0 0; font-size: 18px; font-weight: 600; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 #vpn.ok { color: inherit; }
+/* A problem has to stand out, and its color can't be read on every part of the scene. */
+#vpn.wait, #vpn.bad { width: fit-content; padding: 8px 18px; border-radius: 22px; background: var(--tile); }
 #hint { margin: 6px 0 0; max-width: 56ch; overflow-wrap: anywhere; }
 .ok { color: var(--ok); }
 .wait { color: var(--wait); }
@@ -93,7 +105,7 @@ a.tile:hover { background: var(--hover); }
 
 #lists { display: grid; gap: 14px; margin-top: 14px; align-items: start; grid-template-columns: minmax(0, 1fr); }
 #lists.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.list { margin: 0; }
+.card.list { margin: 0; }
 .list p { margin: 0; }
 .list ul { list-style: none; margin: 0; padding: 0; }
 .list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; padding: 11px 0; border-top: 1px solid var(--line); }
@@ -107,15 +119,23 @@ a.tile:hover { background: var(--hover); }
 .page-head p { margin: 8px 0 0; overflow-wrap: anywhere; }
 .card { background: var(--tile); border-radius: 14px; box-shadow: 0 10px 26px #0002; padding: 20px; margin: 0 0 14px; }
 .card > :last-child { margin-bottom: 0; }
-.flash { background: var(--tile); border-radius: 14px; border-left: 6px solid var(--ok); padding: 14px 20px; margin: 0 0 14px; }
-.flash-error { border-color: var(--bad); }
+.card p { margin: 0 0 12px; }
+.card .log + p { margin-top: 12px; }
+/* The mark in front is the one the apps have: a disc for good, a square for bad. */
+.flash { position: relative; background: var(--tile); border-radius: 14px; padding: 14px 20px 14px 42px; margin: 0 0 24px; }
+.flash::before { content: ""; position: absolute; left: 20px; top: 20px; width: 11px; height: 11px; border-radius: 50%; background: var(--ok); }
+.flash-error::before { border-radius: 2px; background: var(--bad); }
+.card .flash { background: var(--hover); margin: 0 0 14px; }
+#login { margin-top: 32px; }
 
 .fields { display: grid; gap: 18px 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .field > label:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 0 0 6px; font-size: 15px; font-weight: 600; }
-.field .req { color: var(--bad); }
-.field .var { font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--soft); margin-left: auto; }
+.field .optional { font-weight: 400; color: var(--soft); }
+.var { font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--soft); }
+.field .var { margin-left: auto; }
+.diff .var { display: block; }
 .field input:not([type=checkbox]), .field select {
-  width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px;
+  width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 9px;
   background: var(--hover); color: inherit; font: inherit;
 }
 .field .help { margin: 6px 0 0; color: var(--soft); font-size: 14px; }
@@ -131,6 +151,11 @@ a.tile:hover { background: var(--hover); }
 .actions button:hover, .button:hover { background: var(--hover); }
 .actions .primary { background: var(--fill); color: var(--on-fill); }
 .actions .primary:hover { background: color-mix(in srgb, var(--fill) 85%, var(--ink)); }
+
+/* Stays in view while the form scrolls. */
+.stay { position: sticky; bottom: 12px; z-index: 1; align-items: center; margin-top: 0; padding: 10px 10px 10px 20px; border-radius: 32px; background: var(--tile); box-shadow: 0 0 0 1px var(--line), 0 10px 26px #0004; }
+.stay p { margin: 0 auto 0 0; color: var(--soft); font-size: 15px; }
+html { scroll-padding-bottom: 96px; }
 
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 8px 10px 8px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -151,6 +176,11 @@ pre.log {
   #lists.two { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
+  .themes { margin-left: 0; }
+  .tabs .in-out { margin-left: auto; }
+  .stay { padding: 8px; }
+  .stay p { display: none; }
+  .stay .primary { flex: 1; justify-content: center; }
   .list li { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .list .bar { margin-top: 4px; }
   #tiles .tile { grid-column: 1 / -1; padding: 16px; }

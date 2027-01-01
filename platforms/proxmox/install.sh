@@ -131,6 +131,9 @@ Environment variables (all optional; they also pre-fill the wizard):
   TS_BRIDGE (vmbr0)  TS_VLAN  TS_IP (dhcp or a.b.c.d/nn)  TS_GATEWAY  TS_DNS
   TS_ROOT_PASSWORD_FILE File holding the container's root password (chmod 600).
   TS_SSH_KEY_FILE       File with SSH public keys for root.
+  TS_LAUNCHPAD_PASSWORD_FILE
+                        File holding the password you want for the launchpad
+                        (default: a random one, shown at the end).
   TS_TZ                 Time zone (default: the host's).
   TS_PUID / TS_PGID     uid/gid the apps run as inside the container (1000).
   TS_DOWNLOADS_HOST_PATH  Host folder bind-mounted at ${GUEST_DOWNLOADS}.
@@ -577,11 +580,24 @@ DL_MAPPING="${TS_DOWNLOADS_MAPPING:-shift}"
 ONBOOT="${TS_ONBOOT:-1}"
 ROOT_PW=""
 ROOT_PW_FROM_FILE=0 # 1: ROOT_PW came from TS_ROOT_PASSWORD_FILE, never asked
+LOGIN_PW="" # the launchpad's password; empty: native/install.sh makes one up
 SSH_KEYS=""
 SSH_KEY_ANSWER="${TS_SSH_KEY_FILE:-}" # what was typed in the SSH key box
 TZ_NAME=""
 TZ_PCT=""
 TEMPLATE=""
+
+# login_password_problem PASSWORD: says why the launchpad can't use it, or
+# nothing. The rules of scripts/env-editor/login.py, here so that a password is
+# refused before the container exists.
+login_password_problem() {
+  local LC_ALL=C
+  if ((${#1} < 8 || ${#1} > 72)); then
+    echo "The launchpad's password needs 8 to 72 characters."
+  elif [[ ! "$1" =~ ^[!-~][\ -~]*[!-~]$ ]]; then
+    echo "The launchpad's password can only have the letters A to Z, digits, the usual symbols and spaces, and no space at the start or the end."
+  fi
+}
 
 load_secret_files() {
   if [[ -n "${TS_ROOT_PASSWORD_FILE:-}" ]]; then
@@ -589,6 +605,14 @@ load_secret_files() {
     IFS= read -r ROOT_PW <"$TS_ROOT_PASSWORD_FILE" || true
     [[ -n "$ROOT_PW" ]] || die "TS_ROOT_PASSWORD_FILE is empty."
     ROOT_PW_FROM_FILE=1
+  fi
+  if [[ -n "${TS_LAUNCHPAD_PASSWORD_FILE:-}" ]]; then
+    [[ -r "$TS_LAUNCHPAD_PASSWORD_FILE" ]] || die "TS_LAUNCHPAD_PASSWORD_FILE '$TS_LAUNCHPAD_PASSWORD_FILE' is not readable."
+    IFS= read -r LOGIN_PW <"$TS_LAUNCHPAD_PASSWORD_FILE" || true
+    LOGIN_PW=${LOGIN_PW%$'\r'}
+    local why
+    why=$(login_password_problem "$LOGIN_PW")
+    [[ -z "$why" ]] || die "TS_LAUNCHPAD_PASSWORD_FILE: ${why}"
   fi
   if [[ -n "${TS_SSH_KEY_FILE:-}" ]]; then
     [[ -r "$TS_SSH_KEY_FILE" ]] || die "TS_SSH_KEY_FILE '$TS_SSH_KEY_FILE' is not readable."
@@ -654,6 +678,8 @@ root_login_text() {
   fi
 }
 
+login_password_text() { if [[ -n "$LOGIN_PW" ]]; then echo "the one you chose"; else echo "random, shown at the end"; fi; }
+
 # Short plain-text summary for the confirmation box.
 settings_summary() {
   printf 'ID %s, hostname %s\n' "$CTID" "$CT_HOSTNAME"
@@ -667,6 +693,7 @@ settings_summary() {
     printf 'Downloads: on the container disk\n'
   fi
   printf 'Root login: %s; start on boot: %s\n' "$(root_login_text)" "$([[ "$ONBOOT" == 1 ]] && echo yes || echo no)"
+  printf 'Launchpad password: %s\n' "$(login_password_text)"
 }
 
 show_settings() {
@@ -685,6 +712,7 @@ show_settings() {
   fi
   show "Start on boot" "$([[ "$ONBOOT" == 1 ]] && echo yes || echo no)"
   show "Root login" "$(root_login_text)"
+  show "Launchpad password" "$(login_password_text)"
 }
 
 ask_root_password() {
@@ -716,6 +744,29 @@ ask_root_password() {
     fi
     wt --title "ROOT PASSWORD" --msgbox "The passwords do not match. Try again." 8 60 || true
   done
+}
+
+# The launchpad's password. Empty: the installer makes one up and shows it.
+ask_login_password() {
+  local pw pw2 why
+  [[ -z "${TS_LAUNCHPAD_PASSWORD_FILE:-}" ]] || return 0
+  if [[ -n "$LOGIN_PW" ]]; then # a Do-Over, as in ask_root_password
+    wt --title "KEEP LAUNCHPAD PASSWORD" --yesno "Keep the launchpad password you typed before?\n\nChoose No to type a new one (or none)." 10 66 && return 0
+    LOGIN_PW=""
+  fi
+  while true; do
+    pw=$(wt --title "LAUNCHPAD PASSWORD" --cancel-button Exit-Script --passwordbox \
+      "Password for the launchpad, the web page with your apps and the settings (8+ characters). The user name is admin.\n\nLeave empty for a random one, shown at the end." 13 72) || exit_script
+    [[ -n "$pw" ]] || return 0
+    why=$(login_password_problem "$pw")
+    if [[ -z "$why" ]]; then
+      pw2=$(wt --title "LAUNCHPAD PASSWORD" --cancel-button Exit-Script --passwordbox "Type the password again." 10 72) || exit_script
+      [[ "$pw" == "$pw2" ]] && break
+      why="The passwords do not match. Try again."
+    fi
+    wt --title "LAUNCHPAD PASSWORD" --msgbox "$why" 10 70 || true
+  done
+  LOGIN_PW=$pw
 }
 
 # The box shows the previous answer (on a Do-Over) or TS_SSH_KEY_FILE.
@@ -769,6 +820,7 @@ advanced_settings() {
   DNS=$(ask "DNS SERVERS" "DNS servers, space separated (leave empty to use the host's)" "$DNS" valid_dns_or_empty "Enter IP addresses separated by spaces.") || exit_script
   ask_root_password 1
   ask_ssh_keys
+  ask_login_password
   PUID=$(ask "PUID" "User ID the apps run as inside the container (owner of downloaded files)" "$PUID" valid_id "Enter 1-65533.") || exit_script
   PGID=$(ask "PGID" "Group ID the apps run as inside the container" "$PGID" valid_id "Enter 1-65533.") || exit_script
   DL_HOST_PATH=$(ask "DOWNLOADS FOLDER" "Optional: a folder on this Proxmox host to keep downloads in, mounted at ${GUEST_DOWNLOADS} in the container (e.g. /tank/downloads). Leave empty to keep downloads on the container disk." "$DL_HOST_PATH" valid_host_path_or_empty "Enter an absolute path that is not a system folder or another guest's disk (letters, digits and . _ - + @ only), or leave empty.") || exit_script
@@ -801,13 +853,14 @@ choose_settings() {
     header_info
     echo "  ${BOLD}Using default settings${CL}"
     ask_root_password 0
+    ask_login_password
   else
     header_info
     echo "  ${BOLD}Using advanced settings${CL}"
     while true; do
       advanced_settings
       wt --title "SETTINGS" --yes-button Create --no-button Do-Over --yesno \
-        "Create the container with these settings?\n\n$(settings_summary)" 18 76 && break
+        "Create the container with these settings?\n\n$(settings_summary)" 19 76 && break
       header_info
       echo "  ${BOLD}Using advanced settings${CL}"
     done
@@ -1094,10 +1147,23 @@ set_root_password() {
   if [[ -e "$(host_state_file "$CTID")" ]]; then save_host_state; fi
 }
 
+# The launchpad's password, for native/install.sh: it reads this file when it
+# makes the login, and deletes it.
+readonly GUEST_LOGIN_PW="/root/torrent-stack.password"
+push_login_password() {
+  [[ -n "$LOGIN_PW" ]] || return 0
+  (umask 077 && printf '%s\n' "$LOGIN_PW" >"$TEMP_DIR/login")
+  pct push "$CTID" "$TEMP_DIR/login" "$GUEST_LOGIN_PW" --perms 0600
+  rm -f "$TEMP_DIR/login"
+  LOGIN_PW_PENDING=0
+  if [[ -e "$(host_state_file "$CTID")" ]]; then save_host_state; fi
+}
+
 # ---------------------------------------------------------------------------
 # Answers kept on the host until the install has finished (host_state_file)
 # ---------------------------------------------------------------------------
 ROOT_PW_PENDING=0 # 1: a root password was chosen but is not set yet
+LOGIN_PW_PENDING=0 # 1: same for the launchpad's password
 
 save_host_state() {
   local f
@@ -1112,7 +1178,7 @@ save_host_state() {
       printf 'S_DL_PATH=%q\nS_DL_MAPPING=%q\n' "$DL_HOST_PATH" "$DL_MAPPING"
       printf 'S_REF=%q\nS_REF_SET=%q\n' "$TS_REF" "$TS_REF_SET"
       printf 'S_SOURCE_DIR=%q\nS_REPO_URL=%q\n' "$TS_SOURCE_DIR" "$REPO_URL"
-      printf 'S_ROOT_PW_PENDING=%q\n' "$ROOT_PW_PENDING"
+      printf 'S_ROOT_PW_PENDING=%q\nS_LOGIN_PW_PENDING=%q\n' "$ROOT_PW_PENDING" "$LOGIN_PW_PENDING"
     } >"$f.tmp"
   )
   mv -f "$f.tmp" "$f"
@@ -1127,7 +1193,7 @@ load_host_state() {
   [[ -f "$f" && ! -L "$f" && "$(stat -c %u "$f")" == 0 ]] || return 1
   (((8#$(stat -c %a "$f") & 8#022) == 0)) || return 1
   local S_PUID="" S_PGID="" S_TZ="" S_DL_PATH="" S_DL_MAPPING="" S_REF="" S_REF_SET=0
-  local S_SOURCE_DIR="" S_REPO_URL="" S_ROOT_PW_PENDING=0
+  local S_SOURCE_DIR="" S_REPO_URL="" S_ROOT_PW_PENDING=0 S_LOGIN_PW_PENDING=0
   # shellcheck disable=SC1090  # written by save_host_state above
   source "$f"
   [[ -n "${TS_PUID:-}" ]] || PUID=$S_PUID
@@ -1138,7 +1204,7 @@ load_host_state() {
   if [[ "$TS_REF_SET" != 1 ]]; then TS_REF=${S_REF:-main} TS_REF_SET=$S_REF_SET; fi
   [[ -n "$TS_SOURCE_DIR" ]] || TS_SOURCE_DIR=$S_SOURCE_DIR
   [[ -n "${TS_REPO_URL:-}" ]] || REPO_URL=${S_REPO_URL:-$DEFAULT_REPO_URL}
-  ROOT_PW_PENDING=$S_ROOT_PW_PENDING
+  ROOT_PW_PENDING=$S_ROOT_PW_PENDING LOGIN_PW_PENDING=$S_LOGIN_PW_PENDING
   # Same checks as for a new install, so a damaged file cannot slip
   # anything odd into the container.
   valid_id "$PUID" && valid_id "$PGID" && valid_host_path_or_empty "$DL_HOST_PATH" &&
@@ -1333,11 +1399,13 @@ print_login() {
     lines=$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$INSTALL_LOG" |
       grep -aiE '(login|user(name)?|password)[[:space:]]*[:=]' | tail -n 4) || true
   fi
-  if [[ -n "$lines" ]]; then
+  if grep -qF "the password you chose" "$INSTALL_LOG"; then
+    echo "  Log in with user admin and the password you chose."
+  elif [[ -n "$lines" ]]; then
     echo "  ${BOLD}First-run login, keep it safe${from}:${CL}"
     while IFS= read -r l; do echo "    $(trim "$l")"; done <<<"$lines"
   else
-    echo "  The launchpad's login was printed above by the installer (only on its first run)."
+    echo "  Log in with user admin and the password you chose, or the one the first run printed."
     echo "  Lost it? pct exec ${CTID} -- bash ${GUEST_DIR}/native/install.sh reset-login"
   fi
 }
@@ -1395,13 +1463,15 @@ do_create() {
   prepare_downloads_dir
   create_container
   [[ -n "$ROOT_PW" ]] && ROOT_PW_PENDING=1
+  [[ -n "$LOGIN_PW" ]] && LOGIN_PW_PENDING=1
   save_host_state
   start_container
   wait_for_boot
-  # Password and answers go in as soon as the container runs, before the
+  # Passwords and answers go in as soon as the container runs, before the
   # network wait (the likeliest place for a first run to stop), so that a
   # --resume never has to guess them.
   set_root_password
+  push_login_password
   write_guest_settings
   wait_for_network
   prepare_guest_os "$([[ -z "$TS_SOURCE_DIR" ]] && echo 1 || echo 0)"
@@ -1528,6 +1598,17 @@ do_resume() {
     ROOT_PW_PENDING=0
     if ((have_state)); then save_host_state; fi
   fi
+  # The launchpad's password, the same way.
+  if [[ "$LOGIN_PW_PENDING" == 1 && -z "$LOGIN_PW" ]]; then
+    if [[ "$INTERACTIVE" == 1 ]]; then
+      wt --title "LAUNCHPAD PASSWORD" --msgbox "The first run stopped before it could copy the launchpad's password into the container. Please type it again." 9 70 || true
+      ask_login_password
+    else
+      msg_warn "The launchpad password you chose was lost (the first run stopped first), so you get a random one. Change it in Settings, or pass TS_LAUNCHPAD_PASSWORD_FILE to --resume."
+    fi
+    LOGIN_PW_PENDING=0
+  fi
+  push_login_password
   if ! guest test -f "$GUEST_SETTINGS" </dev/null; then
     # The first run stopped before copying its answers into the container.
     ((have_state)) || guess_settings_from_config

@@ -1,0 +1,24 @@
+{# What somebody sees who closed the browser's login window, which itself can't
+   say which login it wants. #}
+{% extends "base.html" %}
+{% block title %}Sign in - Torrent stack{% endblock %}
+{% block body %}
+
+<div class="page-head"><h1>Sign in</h1></div>
+
+<section class="card">
+  <p>This is the launchpad's own login, not the one for qBittorrent. The user name is <code>{{ user }}</code>. The password is the one you chose, or the one shown at the end of the install.</p>
+  {% if native %}
+  <p>If it was a random one, this shows it, in the container:</p>
+  <pre class="log">cat /root/torrent-stack.creds</pre>
+  <p>Or set a new one there:</p>
+  <pre class="log">bash {{ repo }}/native/install.sh reset-login</pre>
+  {% else %}
+  <p>Lost it? Set a new one on the machine the stack runs on:</p>
+  <pre class="log">{{ repo }}/scripts/setup.sh --reset-login</pre>
+  {% endif %}
+</section>
+
+<div class="actions"><a class="button primary" href="{{ url_for('sign_in') }}">Sign in</a></div>
+
+{% endblock %}

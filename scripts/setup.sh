@@ -9,6 +9,8 @@
 #   setup.sh --foreground   Run it in this terminal until Ctrl+C. The same
 #                           happens on a machine without systemd (Unraid) and
 #                           on Synology.
+#   setup.sh --reset-login  Set a new password for it first. You can do that in
+#                           Settings too, if you still have the old one.
 #
 # Builds a venv under scripts/env-editor/.venv first. The venv is rebuilt when
 # it is missing, when an earlier build failed partway, or when requirements.txt
@@ -18,8 +20,9 @@
 #   ENV_EDITOR_BIND=host:port   default 0.0.0.0:9191; the service remembers it
 #   ENV_EDITOR_USER=username    default admin; only read on the first launch
 #
-# The password is generated on the first launch and printed here, once. Only a
-# hash of it is kept, in configs/env-editor/credentials.json (gitignored).
+# The first launch asks for a password. Press Enter for a random one, which is
+# printed here once. Only a hash of it is kept, in
+# configs/env-editor/credentials.json (gitignored).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,9 +35,11 @@ UNIT="/etc/systemd/system/$SERVICE.service"
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 FOREGROUND=0
+LOGIN=--first-login
 case "${1:-}" in
     "") ;;
     --foreground) FOREGROUND=1 ;;
+    --reset-login) LOGIN=--new-login ;;
     -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" | sed '/^set /d'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
 esac
@@ -90,7 +95,13 @@ fi
 
 PYTHON_BIN="$VENV_DIR/bin/python"
 APP="$EDITOR_DIR/app.py"
-[[ "$FOREGROUND" == 0 ]] || exec "$PYTHON_BIN" "$APP"
+# Here and not in the service, whose output would keep the password in the
+# system's log.
+make_login() { "$PYTHON_BIN" "$APP" "$LOGIN"; }
+if [[ "$FOREGROUND" == 1 ]]; then
+    make_login
+    exec "$PYTHON_BIN" "$APP"
+fi
 
 # ---------------------------------------------------------------------------
 # As a service
@@ -159,9 +170,7 @@ sys.exit(b'"vpn"' not in page)
 EOF
 }
 
-# Here and not in the service, whose output would keep the password in the
-# system's log.
-"$PYTHON_BIN" "$APP" --first-login
+make_login
 
 BIND=$(setting ENV_EDITOR_BIND)
 BIND=${BIND:-0.0.0.0}
@@ -204,6 +213,6 @@ cat <<EOF
 
   New here? Enter your VPN details and a qBittorrent login in the Settings tab,
   then press Preview changes and Apply. The first Apply takes a few minutes.
-  Lost the login? Delete configs/env-editor/credentials.json and run this again.
+  Lost the login? ./scripts/setup.sh --reset-login
 
 EOF

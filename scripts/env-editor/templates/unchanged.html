@@ -1,18 +1,17 @@
 {# The form was submitted without changes. #}
 {% extends "base.html" %}
-{% block title %}Confirm - Torrent stack{% endblock %}
+{% block title %}Nothing changed - Torrent stack{% endblock %}
 {% block body %}
 
 <div class="page-head">
-  <h1>Review changes</h1>
-  <p>Nothing changed.</p>
+  <h1>Nothing changed</h1>
 </div>
 
 <section class="card">
   <h2>Apply again?</h2>
-  <p>If an earlier Apply failed or timed out, the values in <code>.env</code> may be saved but not yet in use. 
-  {%- if native %} Applying again re-renders every config file from <code>.env</code>, re-seeds qBittorrent's login, and restarts the whole stack (<code>native/install.sh apply --seed=qbit</code>). This page keeps running.
-  {%- else %} Applying again re-seeds qBittorrent's login, which restarts qBittorrent, and starts everything that isn't running (<code>docker compose up -d</code>).
+  <p>That helps when an earlier Apply failed halfway: the settings can be saved but not in use yet.
+  {%- if native %} It writes every app's configuration again and restarts everything except this page (<code>native/install.sh apply --seed=qbit</code>).
+  {%- else %} It gives qBittorrent its login again, which restarts qBittorrent, and starts whatever isn't running (<code>docker compose up -d</code>).
   {%- endif %}</p>
 </section>
 

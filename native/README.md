@@ -24,7 +24,7 @@ Run these as root inside the container.
 | `update` | Installs only the components whose pin in `native/versions.env` changed, and restarts only those (`self-update` runs it for you). |
 | `apply [service...]` | Re-renders every config file from `.env` and restarts the named services (all of them if you name none). The launchpad runs this when you press **Apply** in its Settings tab. Extra options: `--seed=qbit` re-seeds qBittorrent's login, `--no-restart` only re-renders. |
 | `status` | One line per service: running or not, and the installed version. |
-| `reset-login` | Lost the launchpad login: makes a new password, prints it once, saves it in `/root/torrent-stack.creds`, and restarts the launchpad so it works right away. |
+| `reset-login` | Sets a new launchpad password and restarts the launchpad. It asks which password you want. If you press Enter, or there is no terminal, it makes a random one, prints it once and saves it in `/root/torrent-stack.creds`. |
 | `uninstall` | Stops and removes the services, the kill switch and the programs. Keeps `.env`, `configs/`, downloads and your own `/etc/torrent-stack/gluetun.local.env`. |
 | `uninstall --purge` | Also deletes `.env`, `configs/`, downloads, the launchpad's venv and `gluetun.local.env`. Data is deleted **only inside `/opt/torrent-stack`**: a downloads folder elsewhere (a NAS mount, say) is always left alone. |
 | `pins` | For maintainers: downloads every pinned file and prints its sha256 for `versions.env`. |
@@ -42,7 +42,7 @@ systemd units are `torrent-<name>.service`.
 5. Creates the folders and gives the app config folders to `torrent`.
 6. On images that use systemd-resolved (Incus' Debian images do), turns off resolved's stub listener on `127.0.0.53`, because Gluetun's DNS server needs port 53. `/etc/resolv.conf` is pointed at resolved's list of real upstream servers, so the container keeps resolving names. Also disables IPv6, like the `sysctls:` line in `compose.yaml`.
 7. Downloads or builds every component pinned in `native/versions.env`, checking each against its sha256 or git commit. Gluetun is built from source with a pinned Go toolchain from go.dev, which is deleted after the build. FlareSolverr's Python packages come from `native/locks/flaresolverr.txt`: every package, dependencies included, with its exact version and sha256 (pip refuses anything else).
-8. Builds the launchpad's Python venv from `native/locks/env-editor.txt` (same rules) and creates its first-run password.
+8. Builds the launchpad's Python venv from `native/locks/env-editor.txt` (same rules) and creates its first-run password, or uses the one in `/root/torrent-stack.password` and deletes that file.
 9. Seeds the Jackett API key and the pinned qBittorrent Jackett search plugin (and qBittorrent's login, if `.env` already has real `QBITTORRENT_*` values). This runs as the `torrent` user, see "Who may touch what" below.
 10. Renders the configs and systemd units from `.env`, loads the kill switch, and starts what may start: the launchpad and FileBrowser always; Gluetun, qBittorrent, Jackett and FlareSolverr only once the VPN settings are filled in.
 11. Prints the web UI addresses and the launchpad's first-run login. The same login is saved in `/root/torrent-stack.creds` (mode 0600). Note it somewhere and delete that file. With `TS_HOST_SUMMARY=1` in its environment it prints only the login and leaves the addresses out: the Incus script passes this in proxy mode, where the container's own addresses do not work from the LAN, and prints the host addresses to open after the installer's output. The Proxmox script does not pass it: there the container's own address is the one to open.
@@ -66,8 +66,9 @@ stack.
 `http://<container-ip>` shows the VPN's state and country, a tile for each app
 and how full the disk with your downloads is. Click a tile to open the app.
 After **Sign in** it also lists the names of what's downloading and your newest
-files. The **Settings** tab holds everything in `.env`. The login is `admin` and
-the password from the end of the install.
+files. The **Settings** tab holds everything in `.env`. The user name is
+`admin`; the password is the one you chose, or the one shown at the end of the
+install.
 
 - It answers on ports 80 and 9191. If something in the container already uses
   port 80, only 9191 works and the log says why.
@@ -230,7 +231,7 @@ not match, nothing is replaced; that includes the launchpad's venv, which
 is built next to the old one and swapped in only once pip succeeded. With
 nothing changed, `update` takes about a second and restarts nothing. It also
 notices when the launchpad's own code changed after a `git pull` and
-restarts just the env-editor. When something was installed that needs no
+restarts only that. When something was installed that needs no
 restart (VueTorrent's files), it says so. After starting a service,
 `install`, `update` and `apply` wait a few seconds and warn (and exit
 non-zero) if it did not stay running.
@@ -737,9 +738,11 @@ nft list table inet torrent_killswitch              # kill switch rules and coun
   in `journalctl -u torrent-gluetun`. Port forwarding needs a provider that
   supports it with Gluetun (see the main README) and `VPN_PORT_FORWARDING=on`.
 - **Forgot the launchpad login.** `bash /opt/torrent-stack/native/install.sh reset-login`.
-  It prints the new password once (never into the journal), saves it in
-  `/root/torrent-stack.creds` and restarts the launchpad. Until you set a real
-  qBittorrent login, FileBrowser uses the same new password.
+  It asks for a new password. A random one (press Enter) is printed once, never
+  into the journal, and saved in `/root/torrent-stack.creds`. Until you set a
+  real qBittorrent login, FileBrowser uses the same new password. If you still
+  know the old one, change it at the bottom of the Settings tab; that leaves
+  FileBrowser's alone.
 - **"kill switch table was missing, reloading it" in the journal.** Something
   flushed the firewall. Find out what (often `nftables.service`) and disable
   it. `nft flush ruleset` also removes Gluetun's own firewall, which comes back

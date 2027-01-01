@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Torrent stack{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='theme.js') }}"></script>
   <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}">
 </head>
 <body>
@@ -14,6 +15,11 @@
   <nav class="tabs" aria-label="Pages">
     <a href="{{ url_for('launchpad') }}" {% if request.endpoint == 'launchpad' %}aria-current="page"{% endif %}>Launchpad</a>
     <a href="{{ url_for('form_page') }}" {% if request.endpoint != 'launchpad' %}aria-current="page"{% endif %}>Settings</a>
+    <div class="themes" role="group" aria-label="Colors" hidden>
+      <button type="button" data-theme="auto">Auto</button>
+      <button type="button" data-theme="light">Light</button>
+      <button type="button" data-theme="dark">Dark</button>
+    </div>
     {% if signed_in() %}
     <button type="button" class="in-out" id="sign-out" data-url="{{ url_for('sign_out') }}" data-home="{{ url_for('launchpad') }}">Sign out</button>
     {% else %}

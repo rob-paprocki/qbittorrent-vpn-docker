@@ -10,6 +10,32 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [5.1.0] - 2027-01-01
+
+**Upgrading:** With plain Docker, run `git pull` in the stack folder and then `./scripts/setup.sh`. On Proxmox VE and Incus, type `update` in the container. Only the launchpad restarts, and your password stays as it is.
+
+### Added
+
+- The launchpad has an Auto, Light and Dark switch at the top. Each browser remembers its own choice; Auto follows the system.
+- You can change the launchpad's password in Settings, at the bottom of the page. The new one works right away.
+- You can also choose it during the install. The Proxmox VE and Incus wizards ask, and so does `./scripts/setup.sh` on its first run; leave it empty to get a random one, as before. For an install without the wizard, put the password in a file and set `TS_LAUNCHPAD_PASSWORD_FILE` to its path.
+- Lost it with plain Docker? `./scripts/setup.sh --reset-login` sets a new one. Before, you had to delete `credentials.json`.
+
+### Changed
+
+- `native/install.sh reset-login` asks which password you want. Press Enter for a random one.
+- If you cancel the browser's login window, the page says which login it was asking for and how to reset it. It used to be one line of plain text.
+- Settings starts with the VPN, and the folders and ports come last. Discord messages have their own section, and the labels and help texts are in plain words. The names from `.env` are still next to them.
+- **Preview changes** stays in view while you scroll, and the browser warns you before you leave with unsaved settings.
+- The review before **Apply** names each setting the way the form does and no longer shows passwords.
+- README: a shorter start, with the launchpad's picture near the top.
+
+### Fixed
+
+- **Back** on the review page brought back the saved settings, so you had to type your changes again. It keeps them now.
+- On native installs (Proxmox VE, Incus), Settings said "Applied" even if restarting the apps had failed. Now it says that not everything started.
+- "VPN disconnected" was hard to read on a phone in the light theme.
+
 ## [5.0.0] - 2027-01-01
 **Upgrading:** With plain Docker, press Ctrl+C in the env-editor if it's still open, run `git pull` in the stack folder, then `./scripts/setup.sh` once. The apps keep running. On Proxmox VE and Incus, type `update` in the container; Gluetun and the apps behind it restart once, because Gluetun's firewall has to open port 80. If you turned Watchtower on there, it never did anything: open **Settings**, pick a time under **Automatic updates** and press **Apply**.
 

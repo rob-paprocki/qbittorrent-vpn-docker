@@ -242,6 +242,10 @@ PY
 
 PW_FILE="$WORK/rootpw"
 (umask 077 && printf '%s\n' 'Corr3ct-Horse-Battery' >"$PW_FILE")
+# Everything a shell, sed or JSON could trip over.
+LOGIN_PW="a b\$c\"d'e\\f:g#h%i!"
+LOGIN_FILE="$WORK/loginpw"
+(umask 077 && printf '%s\r\n' "$LOGIN_PW" >"$LOGIN_FILE")
 KEY_FILE="$WORK/keys.pub"
 printf '%s\n' '# test key' 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtestkeytestkeytestkeytestkeytestkey0001 tester@laptop' >"$KEY_FILE"
 
@@ -456,6 +460,8 @@ record_tests() {
     WT_ANSWER_ROOT_PASSWORD=Advanced-Pass-123 "WT_ANSWER_SSH_PUBLIC_KEY=$KEY_FILE"
     WT_ANSWER_PUID=1001 WT_ANSWER_PGID=1002 "WT_ANSWER_DOWNLOADS_FOLDER=$dl"
     WT_ANSWER_DOWNLOADS_OWNERSHIP=idmap WT_ANSWER_START_ON_BOOT=no WT_ANSWER_STORAGE=tank
+    WT_ANSWER_LAUNCHPAD_PASSWORD_1=short "WT_ANSWER_LAUNCHPAD_PASSWORD_4=not the same"
+    "WT_ANSWER_LAUNCHPAD_PASSWORD=$LOGIN_PW"
   )
   run_installer PVE_SHIM_VERSION=9.1.4 TS_INTERACTIVE=1 TS_SOURCE_DIR="$SRC" PCT_SHIM_PORT80_TAKEN=1 "${ans[@]}" --
   check "exit 0" eq "$RC" 0
@@ -463,6 +469,12 @@ record_tests() {
   check "wrong-subnet gateway was refused, then accepted" eq "$(grep -c '"title": "GATEWAY"' "$STATE/whiptail.jsonl")" 4
   check "short password refused" grep -q '"title": "ROOT PASSWORD", "box": "msgbox"' "$STATE/whiptail.jsonl"
   check_not "whiptail log masks passwords" grep -qF 'Advanced-Pass-123' "$STATE/whiptail.jsonl"
+  check "short and mistyped launchpad passwords refused" eq "$(grep -c '"title": "LAUNCHPAD PASSWORD", "box": "msgbox"' "$STATE/whiptail.jsonl")" 2
+  check "Do-Over can keep the launchpad password" eq "$(grep -c '"title": "KEEP LAUNCHPAD PASSWORD"' "$STATE/whiptail.jsonl")" 1
+  check "the chosen password reaches native/install.sh, root-only" eq "$(cat "$STATE/pushed/9101/root__torrent-stack.password")" "$LOGIN_PW"
+  check "it is pushed with mode 0600" grep -q '/root/torrent-stack.password.*0600' "$STATE/calls.jsonl"
+  check_not "and is never shown or in a command" grep -rqF "$LOGIN_PW" <(echo "$OUT") "$STATE"/*.jsonl
+  check "the end says so" contains "$OUT" "Log in with user admin and the password you chose"
   check "vmid 9101" eq "$(opt vmid)" 9101
   check "hostname media-vpn" eq "$(opt hostname)" media-vpn
   check "cores/memory/swap" eq "$(opt cores)/$(opt memory)/$(opt swap)" "4/3072/0"
@@ -574,6 +586,13 @@ sys.exit(0 if any(r["title"]=="SSH PUBLIC KEY" and r["n"]==2 and r["answer"]==sy
   check "system folder as downloads refused" eq "$RC/$(contains "$OUT" "downloads folder '/etc'" && echo y)" "1/y"
   run_installer TS_UNATTENDED=1 TS_BRIDGE=vmbr9 TS_SOURCE_DIR="$SRC" --
   check "missing bridge refused" eq "$RC/$(contains "$OUT" "bridge 'vmbr9'" && echo y)" "1/y"
+  local bad
+  for bad in short ' leading space' 'trailing space ' 'pässwörter' "$(printf 'x%.0s' {1..73})"; do
+    printf '%s\n' "$bad" >"$WORK/badlogin"
+    run_installer TS_UNATTENDED=1 TS_LAUNCHPAD_PASSWORD_FILE="$WORK/badlogin" TS_SOURCE_DIR="$SRC" --
+    check "launchpad password '${bad:0:15}' refused" eq "$RC/$(contains "$OUT" "TS_LAUNCHPAD_PASSWORD_FILE: The launchpad's password" && echo y)" "1/y"
+    check "as login.py does" eq "$(printf '%s' "$bad" | python3 -I "$REPO_DIR/scripts/env-editor/login.py" check >/dev/null 2>&1 || echo refused)" refused
+  done
   run_installer TS_UNATTENDED=1 TS_PUID=0 TS_SOURCE_DIR="$SRC" --
   check "PUID 0 refused" eq "$RC/$(contains "$OUT" "PUID '0'" && echo y)" "1/y"
   run_installer TS_UNATTENDED=1 TS_ROOTFS_STORAGE=local TS_SOURCE_DIR="$SRC" --
@@ -710,7 +729,9 @@ resume_tests() {
   st=/root/torrent-stack-9110-settings.env
   run_installer PATH="$FAST:$BIN:$PATH" PCT_SHIM_NO_IP=1 TS_UNATTENDED=1 TS_CTID=9110 TS_REF=feature-x \
     TS_PUID=1001 TS_PGID=1002 TS_TZ=Europe/Berlin TS_DOWNLOADS_HOST_PATH="$dl" TS_DOWNLOADS_MAPPING=idmap \
-    TS_ROOT_PASSWORD_FILE="$PW_FILE" --
+    TS_ROOT_PASSWORD_FILE="$PW_FILE" TS_LAUNCHPAD_PASSWORD_FILE="$LOGIN_FILE" --
+  check "launchpad password copied in before the network wait" eq "$(cat "$STATE/pushed/9110/root__torrent-stack.password")" "$LOGIN_PW"
+  check_not "and not kept on the host" grep -qF "$LOGIN_PW" "$st"
   check "first run fails at the network" eq "$RC/$(contains "$OUT" "got no IPv4 address" && echo y)" "1/y"
   exec_cmds=$(python3 -I "$HERE/lib/calls.py" "$STATE" exec-cmds)
   check "root password set before the network wait" eq "$(grep -c '^9110 -- chpasswd' <<<"$exec_cmds")" 1
@@ -738,7 +759,7 @@ resume_tests() {
   rm -rf "$dl"
   st=/root/torrent-stack-9111-settings.env
   run_installer PCT_SHIM_START_FAIL=1 TS_UNATTENDED=1 TS_CTID=9111 TS_PUID=1003 TS_PGID=1004 TS_TZ=Asia/Tokyo \
-    TS_DOWNLOADS_HOST_PATH="$dl" TS_SOURCE_DIR="$SRC" TS_ROOT_PASSWORD_FILE="$PW_FILE" --
+    TS_DOWNLOADS_HOST_PATH="$dl" TS_SOURCE_DIR="$SRC" TS_ROOT_PASSWORD_FILE="$PW_FILE" TS_LAUNCHPAD_PASSWORD_FILE="$LOGIN_FILE" --
   check "first run fails at pct start" eq "$RC/$(contains "$OUT" "pct start 9111 failed" && echo y)" "1/y"
   check "hint keeps TS_SOURCE_DIR" contains "$OUT" "TS_SOURCE_DIR=$SRC bash"
   check "host file notes the password is still to be set" grep -qx 'S_ROOT_PW_PENDING=1' "$st"
@@ -750,6 +771,7 @@ resume_tests() {
   check "  DOWNLOADS_PATH" grep -qx 'DOWNLOADS_PATH=/mnt/downloads' "$gs"
   check "used the saved TS_SOURCE_DIR" test -f "$STATE/pushed/9111/root__torrent-stack-src.tar.gz"
   check "warns that the chosen root password was never set" contains "$OUT" "root password you chose was never set"
+  check "and that the launchpad's was lost" contains "$OUT" "launchpad password you chose was lost"
 
   scenario "R8c no host file (idmap): --resume works the answers out from the config"
   dl="$WORK/hostdl-r8c"
@@ -758,7 +780,8 @@ resume_tests() {
     TS_DOWNLOADS_HOST_PATH="$dl" TS_DOWNLOADS_MAPPING=idmap TS_SOURCE_DIR="$SRC" --
   check "first run fails at pct start" eq "$RC" 1
   rm -f /root/torrent-stack-9112-settings.env
-  run_installer TS_UNATTENDED=1 TS_SOURCE_DIR="$SRC" TS_ROOT_PASSWORD_FILE="$PW_FILE" -- --resume 9112
+  run_installer TS_UNATTENDED=1 TS_SOURCE_DIR="$SRC" TS_ROOT_PASSWORD_FILE="$PW_FILE" TS_LAUNCHPAD_PASSWORD_FILE="$LOGIN_FILE" -- --resume 9112
+  check "TS_LAUNCHPAD_PASSWORD_FILE works on --resume" test -f "$STATE/pushed/9112/root__torrent-stack.password"
   check "--resume exit 0" eq "$RC" 0
   gs="$STATE/pushed/9112/root__.torrent-stack-proxmox.env"
   check "PUID/PGID from the lxc.idmap lines" eq "$(grep -E '^P[UG]ID=' "$gs" | tr '\n' ' ')" "PUID=1005 PGID=1006 "
