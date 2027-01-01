@@ -37,6 +37,10 @@ NOTIFY_EVENTS = ("port", "download", "vpn", "service")
 BYPARR_IMAGE = "ghcr.io/thephaseless/byparr:main"
 FLARESOLVERR_IMAGE = "ghcr.io/flaresolverr/flaresolverr:latest"
 
+# The hours AUTO_UPDATE offers. Any other time in .env is kept and shown too.
+_HOURS = {f"{h:02d}:00": f"{h:02d}:00 ({h % 12 or 12} {'AM' if h < 12 else 'PM'})"
+          for h in range(24)}
+
 # Keys added after the first release whose absence from .env has a meaning
 # of its own: the value the stack uses then (compose.yaml: ${KEY-value}).
 WHEN_MISSING = {"NOTIFY_EVENTS": "port", "SOLVER_IMAGE": FLARESOLVERR_IMAGE}
@@ -141,23 +145,40 @@ FIELDS = [
                                   "(Proxmox VE and Incus only)"},
      "help": "Only used with a webhook above. Tick none for no messages."},
 
+    # "only": the mode a field is shown in. The other mode doesn't read the
+    # key; saving there leaves its value in .env alone (app.py).
+    # --- Automatic updates ---
+    {"name": "AUTO_UPDATE", "section": "Automatic updates", "type": "select",
+     "only": "native", "label": "Install updates every day",
+     "choices": ["", *_HOURS],
+     "choice_labels": {"": "off, I type update in the container myself", **_HOURS},
+     "help": "Does what `update` does: this stack, its apps and Debian's packages. "
+             "An app that gets a new version restarts, so downloads can pause for a "
+             "moment. A new major version is left for you. For a message when something "
+             "was installed or went wrong, tick `service` under Messages to send; a day with "
+             "nothing new sends none."},
+
     # --- Watchtower ---
-    {"name": "COMPOSE_PROFILES", "section": "Watchtower", "type": "select",
+    {"name": "COMPOSE_PROFILES", "only": "docker", "section": "Watchtower", "type": "select",
      "label": "Run Watchtower",
      "choices": ["", "watchtower"],
      "choice_labels": {"": "off, Dockhand or another updater handles image updates",
                        "watchtower": "on, this stack's own Watchtower updates it"},
      "help": "Off on the docker-pve VM, where Dockhand applies image updates. "
              "The settings below only apply while this is on."},
-    {"name": "WATCHTOWER_NOTIFICATION_URL", "section": "Watchtower", "type": "text",
+    {"name": "WATCHTOWER_NOTIFICATION_URL", "only": "docker",
+     "section": "Watchtower", "type": "text",
      "label": "Shoutrrr notification URL",
      "help": "e.g. discord://token@webhook_id, scheme auto-detected."},
-    {"name": "WATCHTOWER_NOTIFICATION_LEVEL", "section": "Watchtower", "type": "select",
+    {"name": "WATCHTOWER_NOTIFICATION_LEVEL", "only": "docker",
+     "section": "Watchtower", "type": "select",
      "label": "Notification level", "choices": ["debug", "info", "warn"],
      "help": "`debug` pings on every image check; `info` only on updates/errors."},
-    {"name": "WATCHTOWER_TITLE_TAG", "section": "Watchtower", "type": "text",
+    {"name": "WATCHTOWER_TITLE_TAG", "only": "docker",
+     "section": "Watchtower", "type": "text",
      "label": "Notification title prefix"},
-    {"name": "WATCHTOWER_SCHEDULE", "section": "Watchtower", "type": "text",
+    {"name": "WATCHTOWER_SCHEDULE", "only": "docker",
+     "section": "Watchtower", "type": "text",
      "label": "Watchtower cron",
      "help": "6-field cron (seconds included) for the Watchtower sweep."},
 ]
@@ -193,10 +214,21 @@ FILEBROWSER_PASSWORD_MIN_BYTES = 5
 FILEBROWSER_PASSWORD_MAX_BYTES = 72
 
 
-def _unset(values: dict[str, str], example: dict[str, str], key: str) -> bool:
+def unset(values: dict[str, str], example: dict[str, str], key: str) -> bool:
     """True when key is empty or still the .env.example value (render.py's rule)."""
     value = values.get(key, "").strip()
     return value == "" or value == example.get(key, "").strip()
+
+
+def vpn_missing(values: dict[str, str], example: dict[str, str]) -> list[str]:
+    """The VPN settings that still have to be filled in before Gluetun can start."""
+    keys = (["OPENVPN_USER", "OPENVPN_PASSWORD"]
+            if values.get("VPN_TYPE", "").strip().lower() == "openvpn"
+            else ["WIREGUARD_PRIVATE_KEY", "WIREGUARD_ADDRESSES"])
+    missing = [key for key in keys if unset(values, example, key)]
+    if not values.get("VPN_PROVIDER", "").strip():
+        missing.append("VPN_PROVIDER")
+    return missing
 
 
 def login_problems(values: dict[str, str], example: dict[str, str],
@@ -219,13 +251,13 @@ def login_problems(values: dict[str, str], example: dict[str, str],
     once both keys are set; "$" is fine there (render.py reads .env
     literally).
     """
-    if unset_ok and any(_unset(values, example, k) for k in LOGIN_KEYS):
+    if unset_ok and any(unset(values, example, k) for k in LOGIN_KEYS):
         return []
     problems = []
     for key in LOGIN_KEYS:
         if not values.get(key, "").strip():
             problems.append(f"{key} is empty.")
-        elif _unset(values, example, key):
+        elif unset(values, example, key):
             problems.append(f"{key} is still the .env.example placeholder "
                             f"({example[key].strip()}), which anyone can look up.")
     if problems:

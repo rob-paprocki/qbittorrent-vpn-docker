@@ -5,17 +5,18 @@
 # Purpose: set the stack up on a Linux host that already runs Docker, such as
 # the VM docker-pve creates. Run as root on that host. It:
 #
-#   * checks what the stack and its editor need, before it creates anything;
+#   * checks what the stack and the launchpad need, before it creates anything;
 #   * puts the repository in /opt/stacks/torrent-stack, with the folders the
 #     apps write to;
-#   * starts the env-editor (scripts/setup.sh) in this terminal. That is where
-#     you enter the VPN settings and logins, and its Apply starts the stack.
+#   * starts the launchpad (scripts/setup.sh) as a background service. Its
+#     Settings tab is where you enter the VPN settings and logins, and Apply
+#     there starts the stack.
 #
-#   Install, or open the editor again later:
+#   Install, or restart the launchpad later:
 #     bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/docker/install.sh)"
 #
 # When the stack is already in that folder, it changes nothing there and only
-# opens the editor. It never updates the stack: see Updating in
+# starts the launchpad again. It never updates the stack: see Updating in
 # platforms/docker/README.md. It installs no packages; when something is
 # missing, it says what to install and stops.
 #
@@ -58,11 +59,13 @@ readonly TRACKED_SEEDS=(
   "configs/qbittorrent/qBittorrent/qBittorrent.conf"
 )
 
-# Where the env-editor will listen; scripts/env-editor/app.py reads the same
-# variable.
+# Where the launchpad will listen; scripts/env-editor/app.py reads the same
+# variable. Of several addresses, the last one is the one that must work.
 readonly BIND="${ENV_EDITOR_BIND:-0.0.0.0:9191}"
-BIND_HOST="${BIND%%:*}"
-BIND_PORT="${BIND#*:}"
+readonly SERVICE="torrent-stack-launchpad"
+BIND_HOST="${BIND##*,}"
+BIND_HOST="${BIND_HOST%%:*}"
+BIND_PORT="${BIND##*:}"
 [[ "$BIND" == *:* && -n "$BIND_PORT" ]] || BIND_PORT=9191
 readonly BIND_HOST BIND_PORT
 
@@ -70,9 +73,9 @@ readonly BIND_HOST BIND_PORT
 # Output
 # ---------------------------------------------------------------------------
 if [[ -t 1 ]]; then
-  YW=$'\033[33m' RD=$'\033[01;31m' GN=$'\033[1;92m' BOLD=$'\033[1m' CL=$'\033[m'
+  YW=$'\033[33m' RD=$'\033[01;31m' GN=$'\033[1;92m' CL=$'\033[m'
 else
-  YW="" RD="" GN="" BOLD="" CL=""
+  YW="" RD="" GN="" CL=""
 fi
 
 msg_info() { printf '  %s... %s%s\n' "$YW" "$1" "$CL"; }
@@ -86,16 +89,16 @@ die() {
 
 usage() {
   cat <<EOF
-Sets up the qBittorrent + VPN stack on a Linux host with Docker, then opens
-the settings editor. Run as root:
+Sets up the qBittorrent + VPN stack on a Linux host with Docker, then starts
+the launchpad: a page with the apps and all settings. Run as root:
 
   bash -c "\$(curl -fsSL ${RAW_URL})"
 
-Run it again to open the editor again; it changes nothing in an installed
+Run it again to restart the launchpad; it changes nothing in an installed
 stack. It doesn't update the stack: see ${GUIDE_URL}#updating
 
 Options (after the quoted command, as in: bash -c "\$(curl ...)" install.sh --help)
-  --unattended   Set the folder up, but don't open the editor.
+  --unattended   Set the folder up, but don't start the launchpad.
   -h, --help     Show this help.
 
 Environment variables
@@ -105,7 +108,7 @@ Environment variables
   TS_SOURCE_DIR=/path        Copy this local checkout instead of downloading.
   TS_UNATTENDED=1            The same as --unattended. Also what happens when
                              there is no terminal.
-  ENV_EDITOR_BIND=host:port  Where the editor listens. Default: 0.0.0.0:9191
+  ENV_EDITOR_BIND=host:port  Where the launchpad listens. Default: 0.0.0.0:9191
 EOF
 }
 
@@ -172,7 +175,7 @@ check_tools() {
   fi
   [[ -n "$py" ]] || die "Python 3 isn't installed. $(how_to_install "python3 python3-venv" "Python 3.9 or later")"
   "$py" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null ||
-    die "The settings editor needs Python 3.9 or later; ${py} is older or doesn't run."
+    die "The launchpad needs Python 3.9 or later; ${py} is older or doesn't run."
   # Debian and Ubuntu split this off: there `import venv` works without the
   # python3-venv package, and only ensurepip is missing.
   "$py" -c 'import ensurepip, venv' 2>/dev/null ||
@@ -201,14 +204,16 @@ check_no_other_install() {
   dirs=$(docker ps -a --filter "label=com.docker.compose.project=$STACK" \
     --format '{{.Label "com.docker.compose.project.working_dir"}}' | sort -u | paste -sd ' ' -)
   [[ -z "$dirs" ]] && return 0
-  die "This host already has containers of a '${STACK}' project, set up in ${dirs}. To keep that install, use its own editor (scripts/setup.sh there). To start over, remove its containers first: docker compose -p ${STACK} down"
+  die "This host already has containers of a '${STACK}' project, set up in ${dirs}. To keep that install, use its own launchpad (scripts/setup.sh there). To start over, remove its containers first: docker compose -p ${STACK} down"
 }
 
 check_port() {
   local host=$BIND_HOST
+  # Our own from an earlier run: setup.sh restarts it.
+  if systemctl is-active --quiet "$SERVICE" 2>/dev/null; then return 0; fi
   [[ -z "$host" || "$host" == 0.0.0.0 ]] && host=127.0.0.1
   if (exec 3<>"/dev/tcp/$host/$BIND_PORT") 2>/dev/null; then
-    die "Port ${BIND_PORT} is already in use. If the editor is open in another terminal, use that one: $(editor_url). Otherwise pick another port by putting ENV_EDITOR_BIND=0.0.0.0:<port> in front of the command."
+    die "Port ${BIND_PORT} is already in use. If the env-editor of an older version is open in another terminal, close it there with Ctrl+C and try again. Otherwise pick another port by putting ENV_EDITOR_BIND=0.0.0.0:<port> in front of the command."
   fi
 }
 
@@ -262,33 +267,6 @@ set_up_folder() {
   msg_ok "The stack is in ${STACK_DIR}"
 }
 
-# ---------------------------------------------------------------------------
-# The editor
-# ---------------------------------------------------------------------------
-editor_url() {
-  local host=$BIND_HOST
-  if [[ -z "$host" || "$host" == 0.0.0.0 ]]; then
-    host=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1) || true
-  fi
-  echo "http://${host:-<this host>}:${BIND_PORT}"
-}
-
-open_editor() {
-  cd "$STACK_DIR"
-  echo
-  if [[ -e configs/env-editor/credentials.json ]]; then
-    echo "  Open ${BOLD}$(editor_url)${CL} and log in with the user name and password you already have."
-    echo "  Lost them? See ${GUIDE_URL}#lost-the-env-editor-login"
-  else
-    echo "  Starting the editor. The first start takes a moment and prints a password, once: write it down."
-    echo "  Then open ${BOLD}$(editor_url)${CL} and log in."
-  fi
-  echo "  Enter your settings, then press Preview changes and Apply. The first Apply takes a few minutes."
-  echo "  Ctrl+C closes the editor; the stack keeps running. To open it again, run this command again."
-  echo
-  exec ./scripts/setup.sh
-}
-
 main() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -324,10 +302,12 @@ main() {
   if [[ "$UNATTENDED" == 1 ]]; then
     echo
     printf '  Next, in a terminal: cd %q && ./scripts/setup.sh\n' "$STACK_DIR"
-    echo "  It opens the settings editor on port ${BIND_PORT}. The stack starts when you press Apply there."
+    echo "  It starts the launchpad on port ${BIND_PORT}. The stack starts when you press Apply in its Settings tab."
     exit 0
   fi
-  open_editor
+  echo
+  cd "$STACK_DIR"
+  exec ./scripts/setup.sh
 }
 
 main "$@"

@@ -238,7 +238,7 @@ Letting the installer create the app does all of this for you.
 ## Limitations
 
 * x86-64 only in practice (TrueNAS itself is x86-64).
-* The env-editor web page from the main README is not used on TrueNAS. TrueNAS appliances shouldn't have extra software installed on the host, and the app's YAML takes its place.
+* The launchpad page from the main README is not used on TrueNAS. TrueNAS appliances shouldn't have extra software installed on the host, and the app's YAML takes its place.
 * FileBrowser's admin user is always `admin`, and its password always follows the qBittorrent password (see [First login](#first-login)).
 * **Files in the downloads are not group-writable.** qBittorrent saves them with its default umask 022 (files `rw-r--r--`, folders `rwxr-xr-x`), and FileBrowser creates its own the same way (its default 644/755). The downloads folder itself is group-writable, so FileBrowser can delete or rename what sits directly in it. With plain permissions it can't change or delete files inside a folder that qBittorrent created. The Apps preset's inherited ACL (group Modify) may give the group that access on TrueNAS. That was not tried on real ZFS.
 * FileBrowser publishes its port on all addresses, as in the main stack. Firewall it or put it behind a reverse proxy if TrueNAS is reachable from untrusted networks.

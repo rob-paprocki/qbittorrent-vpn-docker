@@ -26,8 +26,10 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent
    * **Default** asks only for a root password for the container (8 or more characters, typed twice) and, if you have more than one, which storage to use. Everything else uses the defaults below.
    * **Advanced** asks for every setting (see the next section) and shows a summary, which you can accept with **Create** or answer again with **Do-Over**.
 3. Wait. The script downloads the newest Debian 13 template, creates and starts the container, updates its packages, copies in this repository and runs the in-container installer. Its output scrolls past in your terminal.
-4. At the end you see the **env-editor address** (`http://<container-ip>:9191`) and its **first-run login**. Write the login down: it is only shown once. The installer also keeps a copy in `/root/torrent-stack.creds` inside the container. Delete that file once you've noted the login.
-5. Open the env-editor in your browser, log in, enter your VPN provider's details, then press **Preview changes** and **Apply**. Gluetun, qBittorrent, Jackett and the solver only start once real VPN settings are saved. Until then only the env-editor and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so the editor refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
+4. At the end you see the **launchpad's address** (`http://<container-ip>`) and its **first-run login**. Write the login down: it is only shown once. The installer also keeps a copy in `/root/torrent-stack.creds` inside the container. Delete that file once you've noted the login.
+5. Open the launchpad in your browser, choose **Settings**, log in, enter your VPN provider's details, then press **Preview changes** and **Apply**. Gluetun, qBittorrent, Jackett and the solver only start once real VPN settings are saved. Until then only the launchpad and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so Settings refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
+
+From then on the launchpad is the page to bookmark: it shows [what the apps are doing](../../native/README.md#the-launchpad) and opens them. The container's **Notes** in Proxmox list the address of every app too, as they were at the end of the install; edit them there if the container's address changes.
 
 ## What the wizard asks
 
@@ -75,7 +77,7 @@ On the host:
 Inside the container:
 
 * This repository in `/opt/torrent-stack`: a git clone of `main`, or a copy of `TS_SOURCE_DIR`.
-* `/root/.torrent-stack-proxmox.env` holds the starting values handed to the installer (time zone, PUID/PGID, downloads path). They are only used to create `/opt/torrent-stack/.env` the first time. After that, change settings in the env-editor.
+* `/root/.torrent-stack-proxmox.env` holds the starting values handed to the installer (time zone, PUID/PGID, downloads path). They are only used to create `/opt/torrent-stack/.env` the first time. After that, change settings in the launchpad's Settings tab.
 * Everything `native/install.sh install` sets up: services, kill switch, configs. See [native/README.md](../../native/README.md).
 
 ## Keeping downloads on the host
@@ -119,6 +121,8 @@ Inside the container (`pct enter 105`, or SSH) it's just `update`. The container
 
 Installed before 4.5.0? Run `bash /opt/torrent-stack/native/install.sh self-update` inside the container once; that adds the `update` command.
 
+To have the container do this by itself every day, pick a time under **Automatic updates** in the launchpad's Settings tab ([details](../../native/README.md#automatic-updates)).
+
 An update:
 
 1. gets the new version of `/opt/torrent-stack` from git;
@@ -145,7 +149,7 @@ In the wizard you are also asked whether to remove the unfinished container righ
 
 When the in-container installer itself failed, its output is kept in `/root/torrent-stack-<ID>-install.log` on the host (root-only). It may contain the first-run login, so delete it once you've looked. A later successful install or `--resume` of that container deletes it for you.
 
-## Lost the env-editor login
+## Lost the launchpad login
 
 Inside the container, see whether `/root/torrent-stack.creds` is still there. If not, make a new login:
 
@@ -153,7 +157,7 @@ Inside the container, see whether `/root/torrent-stack.creds` is still there. If
 pct exec 105 -- bash /opt/torrent-stack/native/install.sh reset-login
 ```
 
-It prints the new password once, saves it in `/root/torrent-stack.creds` in the container, and restarts the env-editor so the new password works right away. Until you set a real qBittorrent login, FileBrowser uses the same new password.
+It prints the new password once, saves it in `/root/torrent-stack.creds` in the container, and restarts the launchpad so the new password works right away. Until you set a real qBittorrent login, FileBrowser uses the same new password.
 
 ## Uninstall
 

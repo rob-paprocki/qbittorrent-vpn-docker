@@ -1435,7 +1435,7 @@ print_access() {
 print_env_editor_hint() {
   echo
   if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
-    echo "  Optional: the repository's web .env editor works here too (Python 3 found):"
+    echo "  Optional: the launchpad, a page with the apps and all settings (Python 3 found):"
     echo "    bash ${STACK_DIR}/scripts/setup.sh     then open http://$(host_ip):${ENV_EDITOR_PORT}"
   else
     echo "  .env changes: Compose Manager > ${STACK} > Edit Stack > ENV, then:"

@@ -22,16 +22,16 @@ Run these as root inside the container.
 | `install` | Sets everything up. Safe to run again: it repairs and does nothing that is already done. |
 | `self-update [--ref REF]` | **The way to update**, or just type `update` in the terminal. Gets the new version of this repository from git (keeping your live app configs, see [Updating](#updating)), upgrades the container's Debian packages, then runs `update`. `--ref` switches to another branch or tag; `--no-os-upgrade` skips the Debian packages. The Proxmox and Incus host scripts' `--update` runs exactly this. |
 | `update` | Installs only the components whose pin in `native/versions.env` changed, and restarts only those (`self-update` runs it for you). |
-| `apply [service...]` | Re-renders every config file from `.env` and restarts the named services (all of them if you name none). The env-editor runs this when you press **Apply**. Extra options: `--seed=qbit` re-seeds qBittorrent's login, `--no-restart` only re-renders. |
+| `apply [service...]` | Re-renders every config file from `.env` and restarts the named services (all of them if you name none). The launchpad runs this when you press **Apply** in its Settings tab. Extra options: `--seed=qbit` re-seeds qBittorrent's login, `--no-restart` only re-renders. |
 | `status` | One line per service: running or not, and the installed version. |
-| `reset-login` | Lost the env-editor login: makes a new password, prints it once, saves it in `/root/torrent-stack.creds`, and restarts the env-editor so it works right away. |
+| `reset-login` | Lost the launchpad login: makes a new password, prints it once, saves it in `/root/torrent-stack.creds`, and restarts the launchpad so it works right away. |
 | `uninstall` | Stops and removes the services, the kill switch and the programs. Keeps `.env`, `configs/`, downloads and your own `/etc/torrent-stack/gluetun.local.env`. |
-| `uninstall --purge` | Also deletes `.env`, `configs/`, downloads, the env-editor venv and `gluetun.local.env`. Data is deleted **only inside `/opt/torrent-stack`**: a downloads folder elsewhere (a NAS mount, say) is always left alone. |
+| `uninstall --purge` | Also deletes `.env`, `configs/`, downloads, the launchpad's venv and `gluetun.local.env`. Data is deleted **only inside `/opt/torrent-stack`**: a downloads folder elsewhere (a NAS mount, say) is always left alone. |
 | `pins` | For maintainers: downloads every pinned file and prints its sha256 for `versions.env`. |
 
 Service names are the same as in `compose.yaml`: `gluetun`, `qbittorrent`,
-`jackett`, `flaresolverr`, `filebrowser`, `env-editor`. The systemd units are
-`torrent-<name>.service`.
+`jackett`, `flaresolverr`, `filebrowser`, and `env-editor` for the launchpad. The
+systemd units are `torrent-<name>.service`.
 
 ## What `install` does, step by step
 
@@ -42,10 +42,10 @@ Service names are the same as in `compose.yaml`: `gluetun`, `qbittorrent`,
 5. Creates the folders and gives the app config folders to `torrent`.
 6. On images that use systemd-resolved (Incus' Debian images do), turns off resolved's stub listener on `127.0.0.53`, because Gluetun's DNS server needs port 53. `/etc/resolv.conf` is pointed at resolved's list of real upstream servers, so the container keeps resolving names. Also disables IPv6, like the `sysctls:` line in `compose.yaml`.
 7. Downloads or builds every component pinned in `native/versions.env`, checking each against its sha256 or git commit. Gluetun is built from source with a pinned Go toolchain from go.dev, which is deleted after the build. FlareSolverr's Python packages come from `native/locks/flaresolverr.txt`: every package, dependencies included, with its exact version and sha256 (pip refuses anything else).
-8. Builds the env-editor's Python venv from `native/locks/env-editor.txt` (same rules) and creates its first-run password.
+8. Builds the launchpad's Python venv from `native/locks/env-editor.txt` (same rules) and creates its first-run password.
 9. Seeds the Jackett API key and the pinned qBittorrent Jackett search plugin (and qBittorrent's login, if `.env` already has real `QBITTORRENT_*` values). This runs as the `torrent` user, see "Who may touch what" below.
-10. Renders the configs and systemd units from `.env`, loads the kill switch, and starts what may start: the env-editor and FileBrowser always; Gluetun, qBittorrent, Jackett and FlareSolverr only once the VPN settings are filled in.
-11. Prints the web UI addresses and the env-editor's first-run login. The same login is saved in `/root/torrent-stack.creds` (mode 0600). Note it somewhere and delete that file. With `TS_HOST_SUMMARY=1` in its environment it prints only the login and leaves the addresses out: the Incus script passes this in proxy mode, where the container's own addresses do not work from the LAN, and prints the host addresses to open after the installer's output. The Proxmox script does not pass it: there the container's own address is the one to open.
+10. Renders the configs and systemd units from `.env`, loads the kill switch, and starts what may start: the launchpad and FileBrowser always; Gluetun, qBittorrent, Jackett and FlareSolverr only once the VPN settings are filled in.
+11. Prints the web UI addresses and the launchpad's first-run login. The same login is saved in `/root/torrent-stack.creds` (mode 0600). Note it somewhere and delete that file. With `TS_HOST_SUMMARY=1` in its environment it prints only the login and leaves the addresses out: the Incus script passes this in proxy mode, where the container's own addresses do not work from the LAN, and prints the host addresses to open after the installer's output. The Proxmox script does not pass it: there the container's own address is the one to open.
 
 ### Startup gating
 
@@ -58,8 +58,26 @@ placeholders. Which keys count: `WIREGUARD_PRIVATE_KEY` and
 `WIREGUARD_ADDRESSES` for WireGuard, `OPENVPN_USER` and `OPENVPN_PASSWORD`
 for OpenVPN, plus a non-empty `VPN_PROVIDER`.
 
-The env-editor (port 9191) and FileBrowser start straight away so you can
-configure the stack.
+The launchpad and FileBrowser start straight away so you can configure the
+stack.
+
+## The launchpad
+
+`http://<container-ip>` shows the VPN's state and country, a tile for each app
+and how full the disk with your downloads is. Click a tile to open the app.
+After **Sign in** it also lists the names of what's downloading and your newest
+files. The **Settings** tab holds everything in `.env`. The login is `admin` and
+the password from the end of the install.
+
+- It answers on ports 80 and 9191. If something in the container already uses
+  port 80, only 9191 works and the log says why.
+- "Running, offline" on a tile means the app runs but the VPN is down, so it has
+  no internet. The page says so once Gluetun notices, which took a minute and a
+  half in our test and can take up to five.
+- It can't start or stop anything. Without a login it shows no names, but
+  anyone on your network sees the speeds, the number of downloads and the disk
+  space.
+- The torrent apps can't open it: the kill switch drops that traffic.
 
 ## Files and paths
 
@@ -94,7 +112,7 @@ configure the stack.
 | `torrent-jackett` | torrent | `JACKETT_PORT` | VPN settings filled in |
 | `torrent-flaresolverr` (Byparr or FlareSolverr) | torrent | `FLARESOLVERR_PORT` | VPN settings filled in |
 | `torrent-filebrowser` | torrent | `FILEBROWSER_PORT` | always |
-| `torrent-env-editor` | root | 9191 | always |
+| `torrent-env-editor` (the launchpad) | root | 80 and 9191 | always |
 | `torrent-notify` | root (oneshot) | none | there is a Discord message to send |
 | `torrent-notify@<unit>` | root (oneshot) | none | a unit failed, with `service` in `NOTIFY_EVENTS` |
 
@@ -139,6 +157,28 @@ internet at all (even for root), so `self-update` stops with that message:
 `systemctl stop torrent-gluetun`, run it, then `systemctl start torrent-gluetun`.
 The kill switch keeps the apps offline meanwhile.
 
+### Automatic updates
+
+In the launchpad's Settings tab, under **Automatic updates**, pick an hour and
+press **Apply**. The container then runs `update` every day at that time, in the
+time zone of your settings. In `.env` the key is `AUTO_UPDATE`, which takes any
+time of day, such as `04:30`. Empty means off, and that's the default.
+
+- An app restarts only when it gets a new version. New versions of the apps
+  arrive with a release of this repository, which pins them.
+- A new major version is not installed, because it can need steps by hand. You
+  get one message about it, and `update` installs it when you're ready. Until
+  then the daily run still upgrades Debian's packages.
+- Messages go to Discord if `service` is ticked under **Messages to send**. A
+  day with nothing new sends none.
+- If the VPN is down at that time, the run waits up to five minutes for it and
+  then fails. The next one is a day later.
+- The Settings tab shows when the last run was and how it ended, and so does
+  `install.sh status`. The full log is in `journalctl -u torrent-update`.
+
+`COMPOSE_PROFILES=watchtower` does nothing here: Watchtower updates Docker
+containers, and a native install has none.
+
 ## How `install.sh update` works
 
 Versions are pinned in `native/versions.env`, one line per component:
@@ -148,7 +188,7 @@ Versions are pinned in `native/versions.env`, one line per component:
 - FlareSolverr: release tag and commit (it runs from source, see below).
 - Byparr: a commit, plus the version, build and sha256 of the Python it runs on.
 - The qBittorrent Jackett search plugin: a commit and its sha256.
-- Python packages, in `native/locks/`: `env-editor.txt` (the env-editor),
+- Python packages, in `native/locks/`: `env-editor.txt` (the launchpad),
   `flaresolverr.txt` and `byparr.txt` (the packages of the two Cloudflare
   solvers, dependencies included) and
   `build-tools.txt` (setuptools, to build the one FlareSolverr package that
@@ -168,7 +208,7 @@ To update a component:
    # FlareSolverr: its requirements.txt from the new release tag
    /tmp/lock/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras \
        --no-header --output-file native/locks/flaresolverr.txt requirements.txt
-   # env-editor
+   # launchpad
    /tmp/lock/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras \
        --no-header --output-file native/locks/env-editor.txt scripts/env-editor/requirements.txt
    # Byparr: in a checkout of the new commit, any machine with uv
@@ -186,10 +226,10 @@ To update a component:
 `/var/lib/torrent-stack/components/`. A changed component is downloaded or
 built first, while the old one keeps running. Then only that service is
 stopped, swapped and started again. If a download fails or its checksum does
-not match, nothing is replaced; that includes the env-editor's venv, which
+not match, nothing is replaced; that includes the launchpad's venv, which
 is built next to the old one and swapped in only once pip succeeded. With
 nothing changed, `update` takes about a second and restarts nothing. It also
-notices when the env-editor's own code changed after a `git pull` and
+notices when the launchpad's own code changed after a `git pull` and
 restarts just the env-editor. When something was installed that needs no
 restart (VueTorrent's files), it says so. After starting a service,
 `install`, `update` and `apply` wait a few seconds and warn (and exit
@@ -235,7 +275,7 @@ table, `inet torrent_killswitch`, that looks only at packets sent by the
 
 1. over **loopback**, to reach the other apps and Gluetun's DNS on 127.0.0.1
    (but not Gluetun's control server on port 8000, its health server on 9999
-   or the env-editor on 9191: those run as root, and with no auth file
+   or the launchpad on 80 and 9191: those run as root, and with no auth file
    Gluetun v3.41's control server answers a default list of requests without
    a password, among them the VPN's public IP, the forwarded port, and
    stopping or restarting the VPN);
@@ -285,7 +325,7 @@ mounted, and the check timer (below) restarts any app that lost its view.
 `native/install.sh status` shows an `app-dns` line saying whether every
 running app still sees both files.
 
-**Other users are not affected.** Root, the env-editor, apt and this installer
+**Other users are not affected.** Root, the launchpad, apt and this installer
 use the container's normal network and DNS. While Gluetun runs, its own
 firewall limits even them to the VPN and the LAN. When Gluetun stops,
 `native/lib/gluetun-iptables.sh` removes Gluetun's leftover firewall so root
@@ -397,7 +437,7 @@ changes. Each one comes from reading Gluetun's source at the pinned tag.
 - **Servers on the LAN.** In Docker, the control server (`:8000`) is private
   to the container. Here it would be on your LAN, so it is bound to
   `127.0.0.1:8000`, and the health server to `127.0.0.1:9999`.
-  `FIREWALL_INPUT_PORTS` lists the four web UI ports and 9191: Gluetun's
+  `FIREWALL_INPUT_PORTS` lists the four web UI ports, 80 and 9191: Gluetun's
   firewall drops other inbound LAN connections, the job compose's `ports:`
   did. That includes SSH into the container while Gluetun runs; use
   `pct enter` or `incus exec`, or add the port in `gluetun.local.env`
@@ -531,8 +571,8 @@ nothing changed, there is no message.
 > **Update finished**
 > - jackett: v0.25.250 → v0.25.257
 
-- Pressing Apply in the env-editor counts as `apply`.
-- An `apply` that runs into the env-editor's ten-minute limit is cut off
+- Pressing Apply in the launchpad counts as `apply`.
+- An `apply` that runs into the launchpad's ten-minute limit is cut off
   without a report.
 
 #### How they get out
@@ -597,10 +637,10 @@ the VPN.
   On arm64 only FlareSolverr is installed and runs.
 - **FileBrowser Quantum**: the release binary, sharing only the downloads
   folder. The admin user is always `admin`, with password `QBITTORRENT_PASSWORD`,
-  or the env-editor's first-run password while `QBITTORRENT_USER` or
+  or the launchpad's first-run password while `QBITTORRENT_USER` or
   `QBITTORRENT_PASSWORD` is still empty or the `.env.example` placeholder.
-  The env-editor refuses a password FileBrowser cannot use (see the
-  env-editor below). A password put into `.env` by hand is not checked:
+  The launchpad refuses a password FileBrowser cannot use (see the
+  launchpad below). A password put into `.env` by hand is not checked:
   FileBrowser refuses one under 5 or over 72 bytes, and then keeps its
   previous password, with a warning from `filebrowser-prestart.sh` in its
   journal; `admin` it accepts, and that is FileBrowser's well-known default
@@ -613,7 +653,7 @@ the VPN.
   its admin user from its config, hence the fixed `admin`. The update check is
   off. FileBrowser Quantum also has anonymous usage statistics; they are off
   unless an admin switches them on in its settings, so leave them off.
-- **env-editor**: same app as in Docker, started by `torrent-env-editor.service`
+- **The launchpad**: same app as in Docker, started by `torrent-env-editor.service`
   with `TS_MODE=native`. In this mode **Apply** runs
   `native/install.sh apply <services>`. That stops the affected units, seeds,
   re-renders and starts them again, so qBittorrent cannot overwrite a freshly
@@ -621,7 +661,7 @@ the VPN.
   Docker, plus two native extras: `FILEBROWSER_PORT` also restarts Gluetun
   (its firewall lets that port in), and `FLARESOLVERR_PORT` also restarts
   Jackett (it stores FlareSolverr's URL). Before saving, on **Preview
-  changes** and again on **Apply**, the env-editor checks the qBittorrent
+  changes** and again on **Apply**, the launchpad checks the qBittorrent
   login with the same rules as in Docker mode (`env_io.login_problems()`:
   the password is also FileBrowser's, so 5 to 72 bytes and not `admin`).
   Natively an empty or placeholder login is not refused: it means "not set
@@ -655,7 +695,8 @@ the VPN.
 - Changing `DOWNLOADS_PATH` changes the real folder. Torrents already in
   qBittorrent keep their old location; move the files and use qBittorrent's
   "Set location".
-- There is no Watchtower; updates are `native/install.sh self-update`.
+- There is no Watchtower. A native install has its own
+  [automatic updates](#automatic-updates).
 - IPv6 is off for the whole container, not only for the VPN side.
 
 ## Requirements for the host scripts
@@ -685,7 +726,7 @@ nft list table inet torrent_killswitch              # kill switch rules and coun
 ```
 
 - **A unit says "start condition unmet".** The VPN settings in `.env` are still
-  placeholders. Fill them in at `http://<container-ip>:9191` and press Apply.
+  placeholders. Fill them in at `http://<container-ip>/settings` and press Apply.
 - **`status=226/NAMESPACE`.** On Proxmox: enable nesting for the container and restart it.
 - **Gluetun loops on "restarting VPN because it failed to pass the healthcheck".**
   The VPN cannot connect. Check the credentials, the provider and the server
@@ -695,9 +736,9 @@ nft list table inet torrent_killswitch              # kill switch rules and coun
 - **qBittorrent's listen port stays the same.** Look for "port forwarding" lines
   in `journalctl -u torrent-gluetun`. Port forwarding needs a provider that
   supports it with Gluetun (see the main README) and `VPN_PORT_FORWARDING=on`.
-- **Forgot the env-editor login.** `bash /opt/torrent-stack/native/install.sh reset-login`.
+- **Forgot the launchpad login.** `bash /opt/torrent-stack/native/install.sh reset-login`.
   It prints the new password once (never into the journal), saves it in
-  `/root/torrent-stack.creds` and restarts the env-editor. Until you set a real
+  `/root/torrent-stack.creds` and restarts the launchpad. Until you set a real
   qBittorrent login, FileBrowser uses the same new password.
 - **"kill switch table was missing, reloading it" in the journal.** Something
   flushed the firewall. Find out what (often `nftables.service`) and disable
@@ -707,7 +748,7 @@ nft list table inet torrent_killswitch              # kill switch rules and coun
   (`journalctl -u torrent-killswitch-check`). The container's
   `/etc/resolv.conf` was replaced; the app was restarted. If it keeps
   happening, run `bash native/install.sh apply` once.
-- **The env-editor says "Not saved".** The values cannot work natively (for
+- **Settings says "Not saved".** The values cannot work natively (for
   example a port below 1024), or the qBittorrent password is one FileBrowser
   cannot use (`admin`, under 5 or over 72 bytes); nothing was changed. Fix
   the value shown.
@@ -829,7 +870,6 @@ Tested and passed:
   stopped the gated units, also across a reboot. `install` re-run on a
   configured system restarted nothing. `update-qbittorrent.sh` run with
   Gluetun's rendered environment set qBittorrent 5.3's listen port.
-- The env-editor's Indexers tab listed Jackett's indexers in native mode.
 
 On 2026-12-24 the Proxmox one-liner ran on Proxmox VE 9.3.1 (kernel 7.0.14),
 whose WireGuard module Gluetun used, with a stand-in for the VPN server. 4.2.0
@@ -886,6 +926,24 @@ local git server; details in those READMEs):
   user could reach the network until the check loaded it again). `self-update`, `update` and
   `apply` were run with nothing to do, with a change, with an error and
   interrupted, and kept their exit codes.
+- Automatic updates (2026-12-31), in an unprivileged Proxmox VE container that
+  went from 4.5.0 to this version, with a local git repository as its upstream:
+  the time was set in the env-editor and systemd's timer started the runs. They
+  installed 61 Debian packages, then new versions of Gluetun, qBittorrent,
+  VueTorrent and Jackett, in a run that changed the update's own unit file too.
+  A new major version stayed out and gave one message in two runs. A wrong
+  checksum ended the run with a message. With GitHub unreachable the run
+  waited, Apply still took 2 seconds, and the run went on once GitHub was back.
+  The VPN settings were empty.
+- The launchpad (2026-12-31), in the same container, now connected to a
+  WireGuard server of our own, with two torrents of made-up data. The update
+  from 4.5.0 swapped Gluetun, qBittorrent, VueTorrent and Jackett while the VPN
+  was up, in 57 seconds. The page answered on 80 and 9191 from the LAN, and the
+  `torrent` user got nothing from either. In Chrome: a wrong password, then the
+  right one, the names of the downloads and files, a file with `#`, `%` and `<`
+  in its name opened in FileBrowser, and signing out. Apps that were stopped,
+  killed or crashing were shown as such. With the VPN server gone, the page said
+  "VPN disconnected" after 95 seconds, and it recovered by itself.
 - qBittorrent 5.3 logins through an Incus proxy device whose host port is
   the container port (204), and refused (401) when the Host header names
   another port.

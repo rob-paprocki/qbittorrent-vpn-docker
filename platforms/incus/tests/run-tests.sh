@@ -176,9 +176,9 @@ t_proxy() {
   check_out "credentials printed" "password stub-password-123" cat "$WORK/proxy.log"
   # Proxy mode: the creds file's URLs are the container's own bridge
   # address and ports, which the LAN cannot reach; only the login is shown.
-  check_out "env-editor login shown without the container URL" "env-editor:  user: admin   password: stub-password-123" cat "$WORK/proxy.log"
+  check_out "launchpad login shown without the container URL" "Launchpad:   user: admin   password: stub-password-123" cat "$WORK/proxy.log"
   check_out "FileBrowser login shown without the container URL" "FileBrowser: user: admin   password: stub-password-123" cat "$WORK/proxy.log"
-  check "no container address next to the logins" bash -c "! grep -E '^ +(env-editor|FileBrowser): +https?://' '$WORK/proxy.log'"
+  check "no container address next to the logins" bash -c "! grep -E '^ +(Launchpad|FileBrowser): +https?://' '$WORK/proxy.log'"
   check_out "creds file note printed as is" "(until you set a real qBittorrent login" cat "$WORK/proxy.log"
   # native/install.sh is told that this script prints the addresses
   # (TS_HOST_SUMMARY=1), so its own end-of-install lines (the real
@@ -187,7 +187,7 @@ t_proxy() {
   local cip
   cip=$(incus exec "$n" -- ip -4 -o addr show dev eth0 scope global | awk '{split($4, a, "/"); print a[1]; exit}')
   check_out "native install told the host prints the addresses" "env TS_HOST_SUMMARY=1" gexec "$n" cat /root/stub-calls.log
-  check_out "native's own end lines: the login only" "env-editor first-run login: user admin   password stub-password-123" cat "$WORK/proxy.log"
+  check_out "native's own end lines: the login only" "Launchpad first-run login: user admin   password stub-password-123" cat "$WORK/proxy.log"
   check "  and a pointer to the host summary, above it" awk '/addresses to open are printed below by the host script/ { p = NR } /Open in a browser \(through the Incus host\)/ { o = NR } END { exit !(p && o && p < o) }' "$WORK/proxy.log"
   check "no URL with the container's own address (${cip:-none})" bash -c "[[ -n '$cip' ]] && ! grep -q 'http://$cip:' '$WORK/proxy.log'"
   check_out "native install ran with TZ" "env TZ=Europe/Berlin" gexec "$n" cat /root/stub-calls.log
@@ -307,7 +307,7 @@ t_proxy() {
   if env TS_SOURCE_DIR="$WORK/src" bash "$INSTALLER" --resume "$n" >"$WORK/proxy-resume.log" 2>&1; then ok "resume exit 0"; else bad "resume exit 0"; fi
   check_out "resume passed the saved TZ again" "2" bash -c "incus exec $n -- grep -c 'env TZ=Europe/Berlin' /root/stub-calls.log"
   cip=$(incus exec "$n" -- ip -4 -o addr show dev eth0 scope global | awk '{split($4, a, "/"); print a[1]; exit}')
-  check_out "resume: native names the creds file instead" "env-editor first-run login is in /root/torrent-stack.creds" cat "$WORK/proxy-resume.log"
+  check_out "resume: native names the creds file instead" "Launchpad first-run login is in /root/torrent-stack.creds" cat "$WORK/proxy-resume.log"
   check "resume: no URL with the container's own address (${cip:-none})" bash -c "[[ -n '$cip' ]] && ! grep -q 'http://$cip:' '$WORK/proxy-resume.log'"
   # Uninstall needs confirmation.
   check_out "uninstall refuses without --yes" "without confirmation" bash "$INSTALLER" --uninstall "$n" </dev/null
@@ -606,7 +606,7 @@ t_lan_bridge() {
   # Here the container's own address is the one to open, so native/install.sh
   # is not told to leave out its URL list.
   check "native install not told to leave out its URLs" bash -c "! incus exec $n -- grep -q TS_HOST_SUMMARY /root/stub-calls.log"
-  check_out "native's own end lines list the LAN URL" "env-editor (settings):  http://${ip}:9191" cat "$WORK/lanbr.log"
+  check_out "native's own end lines list the LAN URL" "Launchpad and settings: http://${ip}:9191" cat "$WORK/lanbr.log"
   check_out "MAC/DHCP reservation hint" "reserve this IP" cat "$WORK/lanbr.log"
   check_out "env-editor on the LAN address" "stub env-editor on 9191 from 192.168.100.1" curl -s --max-time 5 "http://${ip}:9191/"
   check_out "qBittorrent on the LAN address" "stub qbittorrent on 8090" curl -s --max-time 5 "http://${ip}:8090/"

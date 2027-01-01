@@ -2,11 +2,19 @@
    env_io.login_problems() in both modes, natively also by
    native/lib/render.py): the form shows them again, nothing was saved. #}
 {% extends "base.html" %}
-{% block title %}{{ "Not saved" if problem else "Settings" }} - env-editor{% endblock %}
+{% block title %}{{ "Not saved" if problem else "Settings" }} - Torrent stack{% endblock %}
 {% block body %}
 
+<div class="page-head">
+  <h1>{{ "Not saved" if problem else "Settings" }}</h1>
+  {% if env_exists %}
+  <p>These are saved in <code>{{ env_path }}</code>.</p>
+  {% else %}
+  <p>Fill these in, then press <strong>Preview changes</strong>. That creates <code>{{ env_path }}</code> and starts nothing yet.</p>
+  {% endif %}
+</div>
+
 {% if problem %}
-<h1>Not saved</h1>
 
 <div class="flash flash-error">These settings cannot be used by {{ "the native install" if native else "the stack" }}, so nothing was saved and nothing was restarted. The form below still holds what you entered: correct what is listed here, then press <strong>Preview changes</strong> again.</div>
 
@@ -16,18 +24,11 @@
 </section>
 {% endif %}
 
-<div class="banner {% if not env_exists %}banner-first{% endif %}">
-  {% if env_exists %}
-    Editing <code>{{ env_path }}</code>.
-  {% else %}
-    No <code>.env</code> yet. Fill in the fields and hit <strong>Preview</strong> to create it.
-  {% endif %}
-</div>
-
 <form method="post" action="{{ url_for('preview') }}" id="env-form">
   {% for section, fields in sections.items() %}
   <section class="card" data-section="{{ section }}">
     <h2>{{ section }}</h2>
+    <div class="fields">
     {% for f in fields %}
     <div class="field"
          {% if f.shown_when %}data-shown-when='{{ f.shown_when|tojson }}'{% endif %}>
@@ -92,8 +93,10 @@
       {% endif %}
 
       {% if f.help %}<p class="help">{{ f.help }}</p>{% endif %}
+      {% if f.note %}<p class="help"><strong>{{ f.note }}</strong></p>{% endif %}
     </div>
     {% endfor %}
+    </div>
   </section>
   {% endfor %}
 
@@ -102,6 +105,8 @@
   </div>
 </form>
 
+{% endblock %}
+{% block script %}
 <script>
 // Conditional field visibility: data-shown-when='{"VPN_TYPE": "openvpn"}' means
 // show the field only when the current form value for VPN_TYPE equals "openvpn".
@@ -122,5 +127,4 @@
   refresh();
 })();
 </script>
-
 {% endblock %}

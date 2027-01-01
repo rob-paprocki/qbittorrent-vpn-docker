@@ -52,7 +52,7 @@ import notify_queue as queue  # noqa: E402
 ETC = Path("/etc/torrent-stack")
 NAMES = {"gluetun": "Gluetun", "qbittorrent": "qBittorrent", "jackett": "Jackett",
          "flaresolverr": "FlareSolverr", "filebrowser": "FileBrowser",
-         "env-editor": "The env-editor", "killswitch": "The kill switch",
+         "env-editor": "The launchpad", "killswitch": "The kill switch",
          "killswitch-check": "The kill switch check"}
 # These run as the torrent user. Their log can name what you searched for or
 # downloaded, so it only leaves through the VPN (notify_queue.py, "log").

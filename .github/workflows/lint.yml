@@ -63,8 +63,8 @@ jobs:
                   defs.add(line.split('=', 1)[0])
           missing = refs - defs
           # Compose reads COMPOSE_PROFILES from .env itself; compose.yaml
-          # never references it.
-          unused = defs - refs - {"COMPOSE_PROFILES"}
+          # never references it. AUTO_UPDATE is for native installs only.
+          unused = defs - refs - {"COMPOSE_PROFILES", "AUTO_UPDATE"}
           if missing: print(f"referenced in compose but missing from .env.example: {sorted(missing)}"); sys.exit(1)
           if unused: print(f"defined in .env.example but unused in compose: {sorted(unused)}"); sys.exit(1)
           print("env <-> compose symmetric")

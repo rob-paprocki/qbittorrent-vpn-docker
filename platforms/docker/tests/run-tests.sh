@@ -108,7 +108,7 @@ git -c safe.directory='*' -C "$REPO" ls-files -z --cached --others --exclude-sta
   tar -C "$REPO" --null --no-recursion --ignore-failed-read -T - -cf - 2>/dev/null | tar -C "$SRC" --no-same-owner -xf -
 cat >"$SRC/scripts/setup.sh" <<'S'
 #!/bin/bash
-echo "EDITOR STARTED in $PWD, bind ${ENV_EDITOR_BIND:-default}"
+echo "LAUNCHPAD STARTED in $PWD, bind ${ENV_EDITOR_BIND:-default}"
 S
 G=(git -C "$SRC" -c user.name=test -c user.email=test@example.invalid)
 "${G[@]}" init -q -b main
@@ -137,9 +137,7 @@ run_tty() { prepare "$@"; RC=0; script -qec "bash $T/cmd" /dev/null </dev/null >
 start "first run"
 run_tty --
 check "succeeds" rc_is 0
-check "opens the editor in the stack folder" says "EDITOR STARTED in $STACK, bind default"
-check "announces the password" says "prints a password, once"
-check "gives the address" says ":9191"
+check "starts the launchpad in the stack folder" says "LAUNCHPAD STARTED in $STACK, bind default"
 check "the folder is readable" mode_is 755 "$STACK"
 check "configs/filebrowser belongs to 1000" owner_is 1000:1000 "$STACK/configs/filebrowser"
 check "qBittorrent's config belongs to 1000" owner_is 1000:1000 "$STACK/configs/qbittorrent/qBittorrent/qBittorrent.conf"
@@ -151,7 +149,7 @@ check "leaves no temporary folder" [ "$(ls -A "$T/stacks")" = torrent-stack ]
 start "first run into an empty folder"
 mkdir -p "$STACK"
 run_tty --
-check "opens the editor" says "EDITOR STARTED in $STACK"
+check "starts the launchpad" says "LAUNCHPAD STARTED in $STACK"
 
 start "TS_REF"
 run TS_REF=v1 --
@@ -161,18 +159,17 @@ start "no terminal"
 run --
 check "succeeds" rc_is 0
 check "sets the folder up" test -d "$STACK/configs/filebrowser"
-check "doesn't open the editor" not says "EDITOR STARTED"
+check "doesn't start the launchpad" not says "LAUNCHPAD STARTED"
 check "says how to" says "cd $STACK && ./scripts/setup.sh"
 
 start "--unattended in a terminal"
 run_tty -- --unattended
 check "sets the folder up" test -d "$STACK/configs/filebrowser"
-check "doesn't open the editor" not says "EDITOR STARTED"
+check "doesn't start the launchpad" not says "LAUNCHPAD STARTED"
 
 start "ENV_EDITOR_BIND"
 run_tty ENV_EDITOR_BIND=127.0.0.1:9292 --
-check "reaches the editor" says "bind 127.0.0.1:9292"
-check "is in the address" says "http://127.0.0.1:9292"
+check "reaches the launchpad" says "bind 127.0.0.1:9292"
 
 start "TS_SOURCE_DIR"
 cp -a "$SRC" "$T/checkout"
@@ -203,9 +200,8 @@ echo "# newest" >>"$SRC/README.md"
 snapshot() { find "$STACK" -printf '%P %u %g %m %s %T@\n' | sort; }
 before=$(snapshot)
 run_tty "T_OTHER_DIR=$STACK" --
-check "opens the editor" says "EDITOR STARTED in $STACK"
+check "starts the launchpad" says "LAUNCHPAD STARTED in $STACK"
 check "says nothing was updated" says "Nothing in it was changed or updated"
-check "asks for the login you have" says "you already have"
 check "changes no file, owner or mode" [ "$before" = "$(snapshot)" ]
 
 # --- refusing --------------------------------------------------------------

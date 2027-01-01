@@ -3,24 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}env-editor{% endblock %}</title>
+  <title>{% block title %}Torrent stack{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">torrent-stack <span class="dim">· env-editor</span></div>
-    <nav>
-      <a href="{{ url_for('form_page') }}" {% if request.endpoint == 'form_page' %}class="on"{% endif %}>Settings</a>
-      <a href="{{ url_for('indexers_page') }}" {% if request.endpoint and request.endpoint.startswith('indexer') %}class="on"{% endif %}>Indexers</a>
-    </nav>
-  </header>
-  <main>
-    {% with messages = get_flashed_messages(with_categories=true) %}
-      {% for cat, msg in messages %}
-        <div class="flash flash-{{ cat }}">{{ msg }}</div>
-      {% endfor %}
-    {% endwith %}
-    {% block body %}{% endblock %}
-  </main>
+<main>
+{% include "scene.svg" %}
+<div class="in">
+  <nav class="tabs" aria-label="Pages">
+    <a href="{{ url_for('launchpad') }}" {% if request.endpoint == 'launchpad' %}aria-current="page"{% endif %}>Launchpad</a>
+    <a href="{{ url_for('form_page') }}" {% if request.endpoint != 'launchpad' %}aria-current="page"{% endif %}>Settings</a>
+    {% if signed_in() %}
+    <button type="button" class="in-out" id="sign-out" data-url="{{ url_for('sign_out') }}" data-home="{{ url_for('launchpad') }}">Sign out</button>
+    {% else %}
+    <a class="in-out" href="{{ url_for('sign_in') }}">Sign in</a>
+    {% endif %}
+  </nav>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for cat, msg in messages %}
+      <div class="flash flash-{{ cat }}">{{ msg }}</div>
+    {% endfor %}
+  {% endwith %}
+  {% block body %}{% endblock %}
+</div>
+</main>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+{% block script %}{% endblock %}
 </body>
 </html>

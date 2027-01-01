@@ -1,4 +1,4 @@
-"""env-editor app tests (Flask test client), one mode per run.
+"""Launchpad and env-editor app tests (Flask test client), one mode per run.
 
 Run by run-tests.sh, which builds the fixture repo FIXTURE (a copy of
 scripts/env-editor, .env.example, compose.yaml and native/versions.env,
@@ -28,23 +28,22 @@ What is checked:
     no change; ticking none is saved as an empty value. In Docker mode a
     change recreates Gluetun together with everything on its network, in
     native mode nothing restarts.
-  * Indexers: opening, saving, editing and removing one against a stand-in
-    that asks for the same cookies as Jackett 0.25.307. What Jackett refuses,
-    and a Jackett that is locked, slow or gone, ends in a message instead of
-    a crash, without the API key in it.
+  * AUTO_UPDATE is offered natively and Watchtower with Docker. A setting
+    that isn't on the page keeps its value in .env, whatever is posted. The
+    native page also says when the daily update last ran, and what came of it.
+  * Launchpad: open to all but without names, the rest behind the login, no
+    forms from other pages, no settings in the cookie, and with Docker not
+    for the stack's own containers.
 """
 from __future__ import annotations
 
 import base64
-import http.server
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -53,7 +52,6 @@ FIXTURE = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(FIXTURE / "scripts" / "env-editor"))
 import app as editor  # noqa: E402
 import env_io  # noqa: E402
-import jackett_api  # noqa: E402
 from werkzeug.datastructures import MultiDict  # noqa: E402
 
 AUTH = {"Authorization": "Basic " + base64.b64encode(b"admin:test-pass").decode()}
@@ -117,15 +115,16 @@ class Base(unittest.TestCase):
         self.assertIn(f'value="{value}"', html)
 
     def pending(self, values: dict[str, str]) -> None:
-        """Put values in the session, as a Preview would, without the check."""
+        """Put values aside for Apply, as a Preview would, without the check."""
+        editor.PENDING["t"] = editor._collect_form(MultiDict(values))
         with self.client.session_transaction() as s:
-            s["pending"] = editor._collect_form(MultiDict(values))
+            s["pending"] = "t"
 
     LOGIN = {"QBITTORRENT_USER": "rob", "QBITTORRENT_PASSWORD": "Good-pass-1"}
 
     def solver(self) -> tuple[str, list[str]]:
         """(the solver the form shows as chosen, every solver it offers)"""
-        html = self.client.get("/", headers=AUTH).get_data(as_text=True)
+        html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
         select = re.search(r'<select name="SOLVER_IMAGE".*?</select>', html, re.S)[0]
         options = re.findall(r'<option value="([^"]*)" (selected)?', select)
         return next(v for v, on in options if on), [v for v, _ in options]
@@ -139,7 +138,7 @@ class Base(unittest.TestCase):
         editor.ENV_PATH.write_text(text)
 
     def ticked(self) -> list[str]:
-        html = self.client.get("/", headers=AUTH).get_data(as_text=True)
+        html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
         return [m[0] for m in re.findall(
             r'name="NOTIFY_EVENTS" value="(\w+)"([^>]*)>', html) if "checked" in m[1]]
 
@@ -147,181 +146,124 @@ class Base(unittest.TestCase):
         return env_io.parse_env(editor.ENV_PATH).get("NOTIFY_EVENTS")
 
 
-API_KEY = "made-up-api-key"
-SCHEMA = [
-    {"id": "sitelink", "type": "inputstring", "name": "Site Link", "value": "https://tracker.example/"},
-    {"id": "username", "type": "inputstring", "name": "Username", "value": None},
-    {"id": "password", "type": "inputstring", "name": "Password", "value": ""},
-    {"id": "pin", "type": "password", "name": "Pin", "value": ""},
-    {"id": "captchaimage", "type": "displayimage", "name": "Captcha Image", "value": "data:image/jpeg;base64,QUJD"},
-    {"id": "captchatext", "type": "inputstring", "name": "Captcha Text", "value": None},
-    {"id": "", "type": "displayinfo", "name": "", "value": None},
-    {"id": "hint", "type": "displayinfo", "name": "Hint", "value": "<b>About</b> this<script>x</script>"},
-    {"id": "magnets", "type": "inputbool", "name": "Magnets", "value": False},
-    {"id": "strip", "type": "inputbool", "name": "Strip", "value": True},
-    {"id": "cats", "type": "inputcheckbox", "name": "Cats", "values": ["a"], "options": {"a": "A", "b": "B"}},
-    {"id": "sort", "type": "inputselect", "name": "Sort", "value": "size", "options": {"date": "Date", "size": "Size"}},
-    {"id": "tags", "type": "inputtags", "name": "Tags", "value": ""},
-]
-
-
-class FakeJackett(http.server.BaseHTTPRequestHandler):
-    """Jackett's login steps as version 0.25.307 does them. The API key opens the
-    list of indexers; an indexer's own address wants the cookie."""
-
-    def log_message(self, *_):
-        pass
-
-    def answer(self, status, body="", kind="text/plain", **headers):
-        body = body.encode()
-        self.send_response(status)
-        for name, value in headers.items():
-            self.send_header(name.replace("_", "-"), value)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def handle_any(self):
-        fake, path = self.server, self.path.partition("?")[0]
-        cookies = self.headers.get("Cookie", "")
-        sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        fake.calls.append(f"{self.command} {path}")
-        if path == "/UI/Login":
-            if "cookiesChecked=1" not in self.path:
-                return self.answer(302, Location="/UI/TestCookie", Set_Cookie="TestCookie=1; path=/")
-            if fake.locked:
-                return self.answer(200, "<html>password?</html>", "text/html")
-            return self.answer(302, Location="/UI/Dashboard", Set_Cookie="Jackett=in; path=/")
-        if path == "/UI/TestCookie":
-            if "TestCookie" not in cookies:
-                return self.answer(400, "Cookies required")
-            return self.answer(302, Location="/UI/Login?cookiesChecked=1")
-        if path.endswith("/results/torznab/api"):
-            done = "configured=true" in self.path
-            names = [n for n in ("one", "two") if (n in fake.configured) == done]
-            return self.answer(200, "<indexers>" + "".join(
-                f'<indexer id="{n}"><title>{n}</title></indexer>' for n in names) + "</indexers>", "application/xml")
-        if "Jackett=in" not in cookies:
-            return self.answer(302, Location="/UI/Login?ReturnUrl=x")
-        if path == "/UI/Dashboard":
-            return self.answer(200, "<html></html>", "text/html")
-        name = path.split("/")[4]
-        time.sleep(fake.delay)
-        if fake.refuse:
-            return self.answer(500, json.dumps({"result": "error", "error": fake.refuse, "stacktrace": "at Trace"}),
-                               "application/json")
-        if self.command == "GET":
-            return self.answer(200, fake.schema, "application/json")
-        if self.command == "POST":
-            fake.saved = json.loads(sent)
-            if fake.refuse_save:
-                return self.answer(500, json.dumps({"error": fake.refuse_save}), "application/json")
-            fake.configured.add(name)
-        else:
-            fake.configured.discard(name)
-        return self.answer(204)
-
-    do_GET = do_POST = do_DELETE = handle_any
-
-
-class Indexers(Base):
-    PAGE = "/indexers/one/configure"
+class Launchpad(Base):
+    """What each page gives to whom. What the launchpad shows is in
+    test_status.py."""
+    SECRETS = ("Secret.Show.S01", "secret-file.mkv", "/secret-folder", "203.0.113.9")
 
     def setUp(self) -> None:
         super().setUp()
-        self.fake = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeJackett)
-        self.fake.handle_error = lambda *_: None   # the timeout test hangs up early
-        self.fake.calls, self.fake.configured, self.fake.saved = [], set(), None
-        self.fake.locked, self.fake.delay, self.fake.refuse, self.fake.refuse_save = False, 0, "", ""
-        self.fake.schema = json.dumps(SCHEMA)
-        threading.Thread(target=self.fake.serve_forever, args=(0.02,), daemon=True).start()
-        self.addCleanup(self.stop)
-        editor.ENV_PATH.write_text(f"JACKETT_PORT={self.fake.server_port}\n")
-        JACKETT_CONF.parent.mkdir(parents=True, exist_ok=True)
-        JACKETT_CONF.write_text(json.dumps({"APIKey": API_KEY}))
+        seen = self.seen = []
 
-    def stop(self) -> None:
-        if self.fake:
-            self.fake.shutdown()
-            self.fake.server_close()
-            self.fake = None
+        def snapshot(details, host="", shift=0):
+            seen.append((details, host, shift))
+            return {"signed_in": details, "jobs": [self.SECRETS[0]] if details else []}
+        # render.py's check needs a real native install.
+        for patcher in (mock.patch.object(editor.LAUNCHPAD, "snapshot", snapshot),
+                        mock.patch.object(editor, "_native_check", lambda submitted: None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def ask(self, method: str, path: str, **kw) -> str:
-        page = getattr(self.client, method)(path, headers=AUTH, follow_redirects=True, **kw)
-        html = page.get_data(as_text=True)
-        self.assertEqual(page.status_code, 200)
-        self.assertNotIn(API_KEY, html)
-        return html
+    def get(self, path, **options):
+        return self.client.get(path, **options)
 
-    def post_form(self, **change) -> dict:
-        """What a browser sends: every field's marker, and only ticked boxes."""
-        html = self.ask("get", self.PAGE)
-        data = {"field": re.findall(r'name="field" value="([^"]*)"', html), "f_sitelink": "https://tracker.example/",
-                "f_username": "me", "f_password": "pw", "f_pin": "1", "f_captchatext": "abc", "f_sort": "date",
-                "f_tags": ""}
-        data.update(change)
-        return data
+    def test_anyone_sees_the_launchpad_but_no_names(self) -> None:
+        for path in ("/", "/status.json"):
+            for headers in ({}, {"Authorization": "Basic " + base64.b64encode(b"admin:wrong").decode()},
+                            {"Authorization": "Basic " + base64.b64encode("ädmin:x".encode()).decode()},
+                            {"Authorization": "Bearer x"}):
+                with self.subTest(path=path, headers=headers):
+                    page = self.get(path, headers=headers)
+                    self.assertEqual(page.status_code, 200)
+                    self.assertNotIn(self.SECRETS[0], page.get_data(as_text=True))
+                    self.assertFalse(self.seen[-1][0])
+                    self.assertEqual(page.headers["Cache-Control"], "no-store")
+            self.assertIn(self.SECRETS[0], self.get(path, headers=AUTH).get_data(as_text=True))
+        self.assertIn(">Sign in</a>", self.get("/").get_data(as_text=True))
+        self.assertIn('id="sign-out"', self.get("/", headers=AUTH).get_data(as_text=True))
 
-    def test_form_opens(self):
-        html = self.ask("get", self.PAGE)
-        self.assertIn("Configure <code>one</code>", html)
-        self.assertNotIn("None", html)
-        self.assertIn('<img src="data:image/jpeg;base64,QUJD"', html)
-        self.assertIn("About this", html)
-        self.assertNotIn("<script>x", html)
-        for name in ("password", "pin"):
-            self.assertRegex(html, rf'type="password" name="f_{name}"')
-        self.assertRegex(html, r'name="f_strip" checked')
-        self.assertRegex(html, r'name="f_magnets" >')
-        self.assertRegex(html, r'name="f_cats" value="a" checked')
-        self.assertRegex(html, r'value="size" selected')
+    def test_everything_else_wants_the_login(self) -> None:
+        for method, path in (("get", "/settings"), ("get", "/signin"), ("get", "/signout"),
+                             ("post", "/preview"), ("post", "/apply")):
+            with self.subTest(path=path):
+                page = getattr(self.client, method)(path)
+                self.assertEqual(page.status_code, 401)
+                self.assertIn("Basic", page.headers["WWW-Authenticate"])
+        self.assertEqual(self.get("/indexers", headers=AUTH).status_code, 404)
 
-    def test_save_edit_remove(self):
-        data = self.post_form(f_magnets="on", f_cats=["b"])   # Strip was ticked and no longer is
-        self.fake.calls.clear()
-        html = self.ask("post", self.PAGE, data=MultiDict(data))
-        self.assertIn("Indexer one configured.", html)
-        self.assertIn(f'href="{self.PAGE}">edit', html)
-        self.assertNotIn("GET /api/v2.0/indexers/one/config", self.fake.calls)   # it would replace the captcha
-        self.assertEqual(self.fake.saved, [
-            {"id": "sitelink", "value": "https://tracker.example/"}, {"id": "username", "value": "me"},
-            {"id": "password", "value": "pw"}, {"id": "pin", "value": "1"}, {"id": "captchatext", "value": "abc"},
-            {"id": "magnets", "value": True}, {"id": "strip", "value": False}, {"id": "cats", "values": ["b"]},
-            {"id": "sort", "value": "date"}, {"id": "tags", "value": ""}])
-        html = self.ask("post", "/indexers/one/delete")
-        self.assertIn("Removed one.", html)
-        self.assertEqual(self.fake.configured, set())
+    def test_signing_in_and_out(self) -> None:
+        self.assertEqual(self.get("/signin", headers=AUTH).headers["Location"], "/")
+        self.assertEqual(self.get("/signout", headers=AUTH).status_code, 401)
+        out = {"Authorization": "Basic " + base64.b64encode(b"signed-out:-").decode()}
+        self.assertEqual(self.get("/signout", headers=out).status_code, 200)
+        self.assertEqual(self.get("/settings", headers=out).status_code, 401)
 
-    def test_refused_save_keeps_what_was_typed(self):
-        self.fake.refuse_save = "Login failed: <wrong> password"
-        html = self.ask("post", self.PAGE, data=MultiDict(self.post_form(f_cats=["b"])))
-        self.assertIn("Not saved. Jackett said: Login failed: &lt;wrong&gt; password", html)
-        self.assertIn('name="f_username" value="me"', html)
-        self.assertRegex(html, r'name="f_strip" >')
-        self.assertRegex(html, r'name="f_cats" value="b" checked')
-        self.assertIn('name="f_captchatext" value=""', html)
+    def test_a_password_is_only_hashed_once(self) -> None:
+        self.get("/settings", headers=AUTH)
+        with mock.patch.object(editor.bcrypt, "checkpw", side_effect=AssertionError("asked bcrypt again")):
+            self.assertEqual(self.get("/settings", headers=AUTH).status_code, 200)
+        wrong = {"Authorization": "Basic " + base64.b64encode(b"admin:test-pasS").decode()}
+        self.assertEqual(self.get("/settings", headers=wrong).status_code, 401)
 
-    def test_problems_are_explained(self):
-        def told(needle):
-            self.assertIn(needle, self.ask("get", self.PAGE))
-            self.assertIn(needle, self.ask("post", "/indexers/one/delete"))
-        self.fake.refuse = "Unknown indexer: one"
-        told("Jackett said: Unknown indexer: one")
-        self.assertNotIn("at Trace", self.ask("get", self.PAGE))
-        self.fake.refuse, self.fake.delay = "", 0.6
-        with mock.patch.object(jackett_api, "TRACKER_TIMEOUT", 0.2):
-            told("answer in time")
-        self.fake.delay, self.fake.locked = 0, True
-        told("Jackett has an admin password")
-        self.fake.locked = False
-        for odd in ("<html>", '{"error": "x"}'):
-            self.fake.schema = odd
-            self.assertIn("something other than", self.ask("get", self.PAGE))
-        self.stop()
-        told("Jackett isn&#39;t reachable.")
-        JACKETT_CONF.unlink()
-        told("Jackett isn&#39;t set up yet.")
+    def test_a_form_from_another_page_is_refused(self) -> None:
+        for origin, more, code in (("http://localhost", {}, 200), (None, {}, 200),
+                                   ("http://localhost:8090", {}, 403), ("https://evil.example", {}, 403), ("null", {}, 403),
+                                   ("https://pad.example", {"X-Forwarded-Host": "pad.example"}, 200),
+                                   # Over https the browser says it itself, so Host doesn't matter.
+                                   ("https://pad.example", {"Sec-Fetch-Site": "same-origin"}, 200),
+                                   ("https://pad.example:8090", {"Sec-Fetch-Site": "same-site"}, 403),
+                                   ("https://evil.example", {"Sec-Fetch-Site": "cross-site"}, 403)):
+            with self.subTest(origin=origin):
+                headers = {**AUTH, **more, **({"Origin": origin} if origin else {})}
+                page = self.client.post("/preview", data=form(**self.LOGIN), headers=headers)
+                self.assertEqual(page.status_code, code)
+
+    def test_no_setting_travels_in_the_cookie(self) -> None:
+        import zlib
+        page = self.client.post("/preview", data=form(WIREGUARD_PRIVATE_KEY="VERY-SECRET-KEY", **self.LOGIN), headers=AUTH)
+        value = re.search(r"session=([^;]+)", page.headers["Set-Cookie"])[1]
+        body = value.lstrip(".").split(".")[0]
+        body = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+        body = zlib.decompress(body) if value.startswith(".") else body
+        self.assertEqual(list(json.loads(body)), ["pending"])
+        self.assertNotIn(b"SECRET", body)
+        self.assertIn("VERY-SECRET-KEY", [p["WIREGUARD_PRIVATE_KEY"] for p in editor.PENDING.values()])
+
+    def test_waiting_settings_dont_pile_up(self) -> None:
+        for _ in range(editor.PENDING_MAX + 5):
+            self.client.post("/preview", data=form(**self.LOGIN), headers=AUTH)
+        self.assertEqual(len(editor.PENDING), editor.PENDING_MAX)
+
+    def test_links_follow_the_address_in_the_browser(self) -> None:
+        ours = editor.LAST_PORT
+        for host, port, shift, *caller in (("192.0.2.5", 80, 0), (f"192.0.2.5:{ours}", ours, 0), ("[2001:db8::1]:80", 80, 0),
+                                  (f"192.0.2.5:{ours + 10000}", ours, 10000 if editor.NATIVE else 0),
+                                  # A reverse proxy elsewhere, or a port forward.
+                                  (f"pad.example:{ours + 252}", ours, 0, "192.0.2.9"),
+                                  ("pad.example:8443", 80, 0)):
+            with self.subTest(host=host):
+                self.get("/", environ_overrides={"HTTP_HOST": host, "SERVER_PORT": str(port),
+                                                "REMOTE_ADDR": (caller or ["127.0.0.1"])[0]})
+                self.assertEqual(self.seen[-1], (False, host.rsplit(":", 1)[0] if ":" in host else host, shift))
+
+    def test_addresses(self) -> None:
+        for bind, pairs in (("0.0.0.0:9191", [("0.0.0.0", 9191)]), ("127.0.0.1", [("127.0.0.1", 9191)]),
+                            (":9000", [("0.0.0.0", 9000)]), ("[::1]:9191", [("::1", 9191)]),
+                            ("0.0.0.0:80, 0.0.0.0:9191", [("0.0.0.0", 80), ("0.0.0.0", 9191)])):
+            self.assertEqual(editor._addresses(bind), pairs)
+
+    @unittest.skipIf(editor.NATIVE, "the kill switch does it natively")
+    def test_the_stacks_containers_are_kept_out(self) -> None:
+        box = {"NetworkSettings": {"Networks": {"n": {"IPAddress": "198.51.100.3", "IPPrefixLen": 24,
+                                                      "GlobalIPv6Address": "", "GlobalIPv6PrefixLen": 0}}}}
+        with mock.patch.object(editor.LAUNCHPAD.containers, "ask", lambda: [box]), \
+                mock.patch.object(editor.LAUNCHPAD.containers, "done", None):
+            for address, code in (("198.51.100.3", 403), ("198.51.100.99", 403), ("::ffff:" + "198.51.100.3", 403),
+                                  ("203.0.113.3", 200), ("192.0.2.7", 200), ("2001:db8::1%eth0", 200), ("127.0.0.1", 200)):
+                for path in ("/", "/settings", "/static/style.css"):
+                    page = self.get(path, headers=AUTH, environ_overrides={"REMOTE_ADDR": address})
+                    self.assertEqual(page.status_code, code, (address, path))
+                    page.close()
 
 
 class BothModes(Base):
@@ -344,6 +286,17 @@ class BothModes(Base):
 
 @unittest.skipIf(editor.NATIVE, "Docker mode only")
 class DockerMode(Base):
+    def test_automatic_updates_are_not_offered(self) -> None:
+        editor.ENV_PATH.write_text(editor.ENV_EXAMPLE.read_text().replace("AUTO_UPDATE=", "AUTO_UPDATE=05:30"))
+        html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
+        self.assertNotIn("AUTO_UPDATE", html)
+        self.assertIn("<h2>Watchtower</h2>", html)
+        page = self.client.post("/preview", data=form(AUTO_UPDATE="01:00", **self.LOGIN), headers=AUTH)
+        self.assertNotIn("AUTO_UPDATE", page.get_data(as_text=True))
+        self.client.post("/apply", headers=AUTH)
+        env = env_io.parse_env(editor.ENV_PATH)
+        self.assertEqual((env["AUTO_UPDATE"], env["QBITTORRENT_USER"]), ("05:30", "rob"))
+
     def test_refuses_placeholders_and_empty(self) -> None:
         cases = [
             ({}, "QBITTORRENT_USER is still the .env.example placeholder"),
@@ -506,12 +459,6 @@ class DockerMode(Base):
                 self.assertNotIn("<h1>Applied</h1>", applied)
                 self.assertIn(needle, applied)
         self.assertIn("SERVER_COUNTRIES=Iceland", editor.ENV_PATH.read_text())
-
-    def test_the_next_steps_name_the_real_ports(self) -> None:
-        _, applied = self.apply(form(QBITTORRENT_USER="rob", QBITTORRENT_PASSWORD="Good-pass-1",
-                                     QBIT_WEBUI_PORT="8099"))
-        self.assertIn("http://&lt;host&gt;:8099", applied)
-        self.assertNotIn("${", applied)
 
     def test_apply_creates_the_filebrowser_folder(self) -> None:
         # Docker would create a missing bind-mount source as root, where
@@ -694,6 +641,57 @@ class NativeMode(Base):
             self.checked.append(submitted)
             return self.native_answer
         editor._native_check = fake_check  # render.py needs a real native install
+
+    WATCHTOWER = {"COMPOSE_PROFILES": "watchtower", "WATCHTOWER_TITLE_TAG": "mine",
+                  "WATCHTOWER_SCHEDULE": "0 0 4 * * *"}
+
+    def test_automatic_updates_replace_watchtower(self) -> None:
+        text = editor.ENV_EXAMPLE.read_text()
+        for key, value in self.WATCHTOWER.items():
+            text = re.sub(rf"(?m)^{key}=.*$", f'{key}="{value}"', text)
+        editor.ENV_PATH.write_text(text)
+        html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
+        self.assertNotIn("<h2>Watchtower</h2>", html)
+        self.assertIn("<h2>Automatic updates</h2>", html)
+        self.assertIn("never did anything here", html)
+        with self.installer() as run:
+            page = self.client.post("/preview", headers=AUTH, data=form(
+                AUTO_UPDATE="04:00", COMPOSE_PROFILES="", WATCHTOWER_TITLE_TAG=""))
+            html = page.get_data(as_text=True)
+            self.assertIn("<code>AUTO_UPDATE</code>", html)
+            self.assertNotIn("WATCHTOWER", html)
+            self.assertNotIn("COMPOSE_PROFILES", html)
+            self.assertIn("No services need recycling", html)
+            self.client.post("/apply", headers=AUTH)
+            self.assertEqual(run.call_args.args[0][2:], ["apply", "--no-restart"])
+        env = env_io.parse_env(editor.ENV_PATH)
+        self.assertEqual(env["AUTO_UPDATE"], "04:00")
+        self.assertEqual({k: env[k] for k in self.WATCHTOWER}, self.WATCHTOWER)
+
+    def test_the_last_daily_update_is_shown(self) -> None:
+        text = editor.ENV_EXAMPLE.read_text()
+        text = re.sub(r"(?m)^TZ=.*$", "TZ=America/New_York", text)
+        log = FIXTURE / "auto-update"
+        self.addCleanup(log.unlink, missing_ok=True)
+        with mock.patch.object(editor, "AUTO_UPDATE_LOG", log):
+            for time_, content, want, not_ in (
+                    ("", "1798707600 failed", None, "Last run"),
+                    ("04:00", None, "It has not run yet.", "Last run"),
+                    ("04:00", "garbage", "It has not run yet.", "Last run"),
+                    ("04:00", "1798707600 nothing-new\n", "Last run 2026-12-31 04:00: nothing new.", "not run"),
+                    ("04:07", "1798707600 updated\n", "Last run 2026-12-31 04:00: installed updates.", "not run"),
+                    ("04:00", "1798707600 nothing-new 5.0.0\n", "nothing new. Version 5.0.0 is out", "not run"),
+                    ("04:00", "1798707600 failed\n", "journalctl -u torrent-update", "not run")):
+                with self.subTest(time=time_, content=content):
+                    editor.ENV_PATH.write_text(text.replace("AUTO_UPDATE=", f"AUTO_UPDATE={time_}"))
+                    log.unlink(missing_ok=True)
+                    if content is not None:
+                        log.write_text(content)
+                    html = self.client.get("/settings", headers=AUTH).get_data(as_text=True)
+                    self.assertIn(f'<option value="{time_}" selected>', html)
+                    if want:
+                        self.assertIn(want, html)
+                    self.assertNotIn(not_, html)
 
     def test_unset_login_is_not_refused(self) -> None:
         for change in ({}, {"QBITTORRENT_USER": "rob"}, {"QBITTORRENT_PASSWORD": ""}):

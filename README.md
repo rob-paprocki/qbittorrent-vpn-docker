@@ -8,7 +8,7 @@
 
 This stack runs qBittorrent and Jackett so that they reach the internet only through your VPN, and keeps the VPN's forwarded port in qBittorrent so your torrents seed.
 
-If you run a home server or NAS and don't want your torrent client to show your own IP address, this stack does what you'd otherwise do by hand: it puts the apps inside a VPN container's network, copies the VPN's forwarded port into qBittorrent every time it changes, and connects qBittorrent's search to Jackett. A small web form, the env-editor, fills in the settings and logins for you.
+If you run a home server or NAS and don't want your torrent client to show your own IP address, this stack does what you'd otherwise do by hand: it puts the apps inside a VPN container's network, copies the VPN's forwarded port into qBittorrent every time it changes, and connects qBittorrent's search to Jackett. One page, the launchpad, shows what's running and downloading, opens the apps and holds the settings.
 
 One-line installers set it up on any Linux host with Docker, and on Proxmox VE, Incus, TrueNAS, Unraid, Synology DSM and CasaOS/ZimaOS. It was made for the Docker VM that the companion repo [docker-pve](https://github.com/rob-paprocki/docker-pve) creates, where [Dockhand](https://dockhand.pro) keeps the images up to date.
 
@@ -17,10 +17,16 @@ One-line installers set it up on any Linux host with Docker, and on Proxmox VE, 
 - **The VPN or nothing.** qBittorrent, Jackett and FlareSolverr share [Gluetun](https://github.com/qdm12/gluetun)'s network and have none of their own. If the VPN drops, they lose their connection instead of falling back to yours.
 - **Torrents keep seeding.** Gluetun hands every new forwarded port to qBittorrent.
 - **Discord messages, if you want them**, for a new forwarded port, [finished downloads](platforms/docker/README.md#download-messages) and [the VPN coming back](platforms/docker/README.md#vpn-messages). A native install can also report [failed services and updates](native/README.md#service-messages).
-- **A web form instead of config files.** The env-editor writes `.env`, sets qBittorrent's login, connects its search to Jackett, and restarts only what a change affects.
+- **One page for all of it.** The launchpad shows whether the VPN is connected, which apps run, what's downloading and how full the disk is. Every app opens from there.
+- **A web form instead of config files.** The launchpad's Settings tab writes `.env`, sets qBittorrent's login, connects its search to Jackett, and restarts only what a change affects.
 - **Seven one-line installers**, one of them for any Linux host with Docker.
-- **Image updates** come from Dockhand, the platform's own updater or the stack's optional Watchtower. Native mode pins every version instead.
+- **Image updates** come from Dockhand, the platform's own updater or the stack's optional Watchtower. Native installs can update themselves once a day, to versions pinned here.
 - **FileBrowser shows only the downloads**, never `.env` or the app configs.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/launchpad-dark.png">
+  <img alt="The launchpad after signing in. At the top: VPN connected, Netherlands. The qBittorrent tile shows 18 MB/s downloading, 2.1 MB/s uploading, 3 downloads and 14 seeding. The FileBrowser tile shows 11 GB free, with a bar for the space the downloads take. Tiles for Jackett, with 6 indexers, and for Byparr say Running. Below are lists of the current downloads and the newest files." src="docs/images/launchpad-light.png">
+</picture>
 
 **Does not:** seed through providers that lack port forwarding in Gluetun (NordVPN, Mullvad and AirVPN connect, but nothing seeds), or run anywhere but on a Linux host.
 
@@ -28,7 +34,7 @@ One-line installers set it up on any Linux host with Docker, and on Proxmox VE, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
-  <img alt="Diagram of the stack. At the top is the VPN provider, then the internet. A two-way arrow marked 'only way out' joins it to a box called Gluetun's network. Inside the box, Gluetun (VPN tunnel and firewall, publishing ports 8090, 9117 and 8191) passes the forwarded port to qBittorrent with VueTorrent on 8090. qBittorrent searches through Jackett on 9117, and Jackett uses the Cloudflare solver on 8191. Below the box, outside it, are the env-editor on port 9191, which runs on the host, edits .env and restarts the apps, and FileBrowser on 8081, which has its own network and shows the downloads. A note at the bottom says that native mode on Proxmox VE and Incus runs the same apps as systemd units in one Debian 13 container, kept on the VPN by an nftables kill switch." src="docs/images/architecture-light.svg">
+  <img alt="Diagram of the stack. At the top is the VPN provider, then the internet. A two-way arrow marked 'only way out' joins it to a box called Gluetun's network. Inside the box, Gluetun (VPN tunnel and firewall, publishing ports 8090, 9117 and 8191) passes the forwarded port to qBittorrent with VueTorrent on 8090. qBittorrent searches through Jackett on 9117, and Jackett uses the Cloudflare solver on 8191. Below the box, outside it, are the launchpad on port 9191, which runs on the host, shows the apps' state and holds the settings, and FileBrowser on 8081, which has its own network and shows the downloads. A note at the bottom says that native mode on Proxmox VE and Incus runs the same apps as systemd units in one Debian 13 container, kept on the VPN by an nftables kill switch." src="docs/images/architecture-light.svg">
 </picture>
 
 The diagram's Mermaid source is [`docs/images/architecture.mmd`](docs/images/architecture.mmd).
@@ -38,7 +44,7 @@ The diagram's Mermaid source is [`docs/images/architecture.mmd`](docs/images/arc
 3. When the VPN assigns a forwarded port, Gluetun runs `update-qbittorrent.sh`, which logs in to qBittorrent and sets it as the listening port. If qBittorrent isn't up yet, the script keeps trying in the background.
 4. qBittorrent searches through Jackett at `127.0.0.1:9117`. Jackett passes sites behind a Cloudflare challenge to the solver, which is [Byparr or FlareSolverr](platforms/docker/README.md#the-cloudflare-solver).
 5. FileBrowser (8081) has its own network and shows only the downloads.
-6. The env-editor (9191) runs on the host. It edits `.env` and restarts what a change affects.
+6. The launchpad (9191) runs on the host. It shows what the apps are doing, and its Settings tab edits `.env` and restarts what a change affects. The torrent apps can't open it.
 7. Native mode on Proxmox VE and Incus runs the same apps as systemd units in one Debian 13 container. Its network stays up when Gluetun stops, so an nftables kill switch lets the apps out only through the tunnel ([native/README.md](native/README.md)).
 
 ## Prerequisites
@@ -111,18 +117,18 @@ As root:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/docker/install.sh)"
 ```
 
-It puts the stack in `/opt/stacks/torrent-stack` and starts the setup editor, which prints a password for the user `admin`, once. Write it down. If something is missing on the host, the installer says what to install and stops. To do the same steps by hand, see [the Docker guide](platforms/docker/README.md#by-hand).
+It puts the stack in `/opt/stacks/torrent-stack` and starts the launchpad as a background service. It prints a password for the user `admin`, once. Write it down. If something is missing on the host, the installer says what to install and stops. To do the same steps by hand, see [the Docker guide](platforms/docker/README.md#by-hand).
 
-Open `http://<host>:9191` and log in. Fill in your VPN details and a qBittorrent user and password, then press **Preview changes** and **Apply**. The editor writes `.env`, sets qBittorrent's login and its Jackett search, and starts the stack. The first Apply downloads every image, so give it a few minutes. It refuses a password FileBrowser can't use (see [the FAQ](#troubleshooting-and-faq)).
+Open `http://<host>:9191`, choose **Settings** and log in. Fill in your VPN details and a qBittorrent user and password, then press **Preview changes** and **Apply**. That writes `.env`, sets qBittorrent's login and its Jackett search, and starts the stack. The first Apply downloads every image, so give it a few minutes. It refuses a password FileBrowser can't use (see [the FAQ](#troubleshooting-and-faq)).
 
 > [!WARNING]
-> The editor serves plain HTTP on every interface, and its form holds your VPN key. It runs in the foreground: press Ctrl+C when you're done, and run the same command again when you need it. The [Docker guide](platforms/docker/README.md#setup) shows how to keep it on `127.0.0.1` behind an SSH tunnel.
+> The launchpad serves plain HTTP on every interface, and its settings hold your VPN key. Anyone who can reach the port sees which apps run, how fast they download and how full the disk is; names of downloads and files, and the settings, need the login. The [Docker guide](platforms/docker/README.md#the-launchpad) shows how to keep it on `127.0.0.1` behind an SSH tunnel.
 
-The full walkthrough, adding indexers, and setting it up without the editor are in the [Docker guide](platforms/docker/README.md#setup).
+The full walkthrough, and setting it up without the launchpad, are in the [Docker guide](platforms/docker/README.md#setup).
 
 ### Deploy on the paired docker-pve VM (Dockhand)
 
-On the VM that docker-pve creates, do the [Setup](#setup) above as root. Dockhand, at `http://<vm>:3000`, lists `torrent-stack` by itself within half a minute. On a VM built with docker-pve 4.4.2 or earlier, or if you turned automatic adoption off, choose **Stacks → Adopt** there and select it. Keep using the env-editor for `.env` changes. If you also run Dockge, use it only for logs and files. The [Docker guide](platforms/docker/README.md#deploy-on-the-paired-docker-pve-vm-dockhand) explains both.
+On the VM that docker-pve creates, do the [Setup](#setup) above as root. Dockhand, at `http://<vm>:3000`, lists `torrent-stack` by itself within half a minute. On a VM built with docker-pve 4.4.2 or earlier, or if you turned automatic adoption off, choose **Stacks → Adopt** there and select it. Keep using the launchpad's Settings tab for `.env` changes. If you also run Dockge, use it only for logs and files. The [Docker guide](platforms/docker/README.md#deploy-on-the-paired-docker-pve-vm-dockhand) explains both.
 
 ## Check that it works
 
@@ -153,13 +159,13 @@ The web UIs, at `http://<host>:<port>`:
 | Jackett | 9117 | none until you set one |
 | Cloudflare solver | 8191 | none; Jackett uses it |
 | FileBrowser | 8081 | `admin`, qBittorrent password |
-| env-editor | 9191 | `admin`, printed password |
+| Launchpad | 9191 | `admin`, printed password; none for the overview |
 
-Not every platform runs the env-editor; its guide says how to change settings there.
+On Proxmox VE and Incus the launchpad also answers on port 80 of the container, so `http://<container-ip>` is enough. TrueNAS and CasaOS don't run it, and on Unraid and Synology it's optional; their guides say how to change settings there.
 
 ## Configuration
 
-Every setting is a key in `.env`, which starts as a copy of `.env.example`. The env-editor and the installers fill it in, and the keys are the same on every platform (TrueNAS keeps them in its app's YAML instead). After editing `.env` by hand, run `docker compose up -d` with plain Docker, or `native/install.sh apply` in native mode; the other platform guides say what to run there.
+Every setting is a key in `.env`, which starts as a copy of `.env.example`. The launchpad's Settings tab and the installers fill it in, and the keys are the same on every platform (TrueNAS keeps them in its app's YAML instead). After editing `.env` by hand, run `docker compose up -d` with plain Docker, or `native/install.sh apply` in native mode; the other platform guides say what to run there.
 
 <details>
 <summary>All 28 keys, with their defaults</summary>
@@ -218,7 +224,13 @@ Inside Gluetun's network, Jackett and FlareSolverr always listen on 9117 and 819
 
 `update-qbittorrent.sh` logs in with `QBITTORRENT_USER` and `QBITTORRENT_PASSWORD`. The password must be 5 to 72 bytes and not `admin`, and with Docker it can't contain `$` ([why](platforms/docker/README.md#filebrowser)).
 
-**Watchtower** (optional)
+**Automatic updates** (native installs: Proxmox VE and Incus)
+
+| Key | Default and meaning |
+|---|---|
+| `AUTO_UPDATE` | Empty: off. A time such as `04:00` installs updates every day at that time ([details](native/README.md#automatic-updates)). |
+
+**Watchtower** (optional, Docker only)
 
 | Key | Default and meaning |
 |---|---|
@@ -240,16 +252,16 @@ Gluetun got no forwarded port, or couldn't pass it on. Check that your provider 
 </details>
 
 <details>
-<summary>The env-editor says "Not saved"</summary>
+<summary>Settings says "Not saved"</summary>
 
 It names the reason above the form, which still holds what you typed. Usually it's the qBittorrent password, which is also FileBrowser's: it must be 5 to 72 bytes (letters outside A-Z take 2 to 4 bytes each) and not `admin`, and it can't be the `.env.example` placeholder. With Docker it also can't contain `$`, because Docker Compose would read it as a variable.
 
 </details>
 
 <details>
-<summary>I lost the env-editor's password</summary>
+<summary>I lost the launchpad's password</summary>
 
-With plain Docker, delete `configs/env-editor/credentials.json` in the stack folder and run `./scripts/setup.sh` again; it prints a new one. In native mode, run `bash /opt/torrent-stack/native/install.sh reset-login` inside the container. The editor only keeps a hash, so the old password can't be read back.
+With plain Docker, delete `configs/env-editor/credentials.json` in the stack folder and run `./scripts/setup.sh` again; it prints a new one. In native mode, run `bash /opt/torrent-stack/native/install.sh reset-login` inside the container. The launchpad only keeps a hash, so the old password can't be read back.
 
 </details>
 
@@ -269,7 +281,7 @@ docker compose up -d \
 <details>
 <summary>Jackett: "FlareSolverr was unable to process the request"</summary>
 
-FlareSolverr has failed Cloudflare's check since December 2026 ([its issue](https://github.com/FlareSolverr/FlareSolverr/issues/1835)). Open the env-editor, set **Solver** to Byparr and press **Apply**. A native install needs its update first, because that brings Byparr.
+FlareSolverr has failed Cloudflare's check since December 2026 ([its issue](https://github.com/FlareSolverr/FlareSolverr/issues/1835)). Open the launchpad's Settings tab, set **Solver** to Byparr and press **Apply**. A native install needs its update first, because that brings Byparr.
 
 </details>
 

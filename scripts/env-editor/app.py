@@ -1,10 +1,18 @@
-"""env-editor, host-side Flask app for editing qbittorrent-vpn-docker's .env.
+"""The launchpad and the env-editor (its Settings tab), one Flask app.
+
+The launchpad (/) shows the apps, the VPN, downloads and disk space: see
+status.py. Everybody on the LAN may see it, but only somebody who is signed in
+sees names of torrents and files. The settings (/settings) edit .env and need
+the login.
 
 Entry point: `python3 app.py` (via scripts/setup.sh, which handles venv).
+`app.py --first-login` only makes the login, if there is none yet, and prints
+it: the admin password is auto-generated on first run, stored as a hash in
+configs/env-editor/credentials.json and printed to stdout once.
 
-Default bind is 0.0.0.0:9191 with HTTP Basic Auth. Admin password is
-auto-generated on first run, written to configs/env-editor/credentials.json
-and printed to stdout once.
+ENV_EDITOR_BIND is where it listens: host:port, or several with commas between
+them. Default 0.0.0.0:9191. The last one must work, the ones before it are
+extras (native installs add port 80).
 
 Two modes, chosen by the TS_MODE environment variable:
   docker (default)  Apply runs `docker compose up -d <services>`.
@@ -16,25 +24,30 @@ Two modes, chosen by the TS_MODE environment variable:
 from __future__ import annotations
 
 import contextlib
+import datetime
 import difflib
 import functools
+import hashlib
 import json
 import os
 import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import zoneinfo
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import bcrypt
-import requests
-from flask import Flask, Response, flash, redirect, render_template, request, session, url_for
+from flask import Flask, Response, flash, jsonify, redirect, render_template, request, session, url_for
+from werkzeug.serving import WSGIRequestHandler, make_server
 
 import env_io
 import restart_map
 import seed_configs
-from jackett_api import INPUT_TYPES, JackettClient, JackettError
+import status
 
 # ---------------------------------------------------------------------------
 # Paths, resolved relative to the repo root (parent of scripts/)
@@ -52,6 +65,8 @@ AUTH_USER = os.environ.get("ENV_EDITOR_USER", "admin")
 # Native (systemd) mode: see the module docstring.
 NATIVE = os.environ.get("TS_MODE", "docker").strip().lower() == "native"
 NATIVE_INSTALLER = REPO / "native" / "install.sh"
+# Written by native/install.sh after each daily update.
+AUTO_UPDATE_LOG = Path("/var/lib/torrent-stack/auto-update")
 
 # Both modes read .env values as Docker Compose does (undoing write_env's
 # quoting), so a password holding " or \\ survives being shown in the form
@@ -76,6 +91,13 @@ def _current_env() -> dict[str, str]:
 app = Flask(__name__)
 app.secret_key = secrets.token_hex(32)
 
+# Settings between Preview and Apply, by the token in the browser's cookie. Not
+# in the cookie itself: a browser sends a cookie to every port of a host, so
+# qBittorrent and Jackett would get the VPN key too. That is also why the login
+# is HTTP Basic, which stays with one port.
+PENDING: dict[str, dict[str, str]] = {}
+PENDING_MAX = 20
+
 
 # ---------------------------------------------------------------------------
 # Auth
@@ -99,10 +121,9 @@ def _load_or_create_credentials() -> tuple[str, bytes]:
         pass
     print("")
     print("=" * 60)
-    print(f"  env-editor first-time admin credentials")
+    print("  The launchpad's login, shown only this once: write it down")
     print(f"    user:     {AUTH_USER}")
     print(f"    password: {password}")
-    print(f"  (also saved to {CREDS_PATH})")
     print("=" * 60)
     print("")
     return AUTH_USER, pw_hash
@@ -111,26 +132,79 @@ def _load_or_create_credentials() -> tuple[str, bytes]:
 AUTH_USERNAME, AUTH_PW_HASH = _load_or_create_credentials()
 
 
+# A hash of the last password that was right. bcrypt is slow on purpose, and an
+# open launchpad asks every few seconds.
+_known_good = b""
+_salt = secrets.token_bytes(16)
+
+
 def _check_auth(user: str, pw: str) -> bool:
-    if not secrets.compare_digest(user, AUTH_USERNAME):
+    global _known_good
+    if not secrets.compare_digest(user.encode("utf-8"), AUTH_USERNAME.encode("utf-8")):
         return False
+    quick = hashlib.sha256(_salt + pw.encode("utf-8")).digest()
+    if secrets.compare_digest(quick, _known_good):
+        return True
     try:
-        return bcrypt.checkpw(pw.encode("utf-8"), AUTH_PW_HASH)
+        good = bcrypt.checkpw(pw.encode("utf-8"), AUTH_PW_HASH)
     except ValueError:
         return False
+    if good:
+        _known_good = quick
+    return good
+
+
+def _signed_in() -> bool:
+    auth = request.authorization
+    return bool(auth and _check_auth(auth.username or "", auth.password or ""))
+
+
+app.jinja_env.globals["signed_in"] = _signed_in
+
+
+def _ask_login() -> Response:
+    return Response("Authentication required.", 401,
+                    {"WWW-Authenticate": 'Basic realm="env-editor"'})
 
 
 def require_auth(fn):
     @functools.wraps(fn)
     def wrapper(*a, **kw):
-        auth = request.authorization
-        if auth and _check_auth(auth.username or "", auth.password or ""):
-            return fn(*a, **kw)
-        return Response(
-            "Authentication required.", 401,
-            {"WWW-Authenticate": 'Basic realm="env-editor"'},
-        )
+        return fn(*a, **kw) if _signed_in() else _ask_login()
     return wrapper
+
+
+@app.before_request
+def _only_from_here():
+    """Keep the stack's own apps and other pages out.
+
+    An app that was broken into could look for the settings here. Natively the
+    kill switch stops it; with Docker its container could reach this port.
+    And a page of another site, or of another port on this host, could make
+    the browser send a form with the login it remembers.
+    """
+    if not NATIVE and LAUNCHPAD.own_container(request.remote_addr or "127.0.0.1"):
+        return Response("Not for containers on the stack's own network.\n", 403)
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    # Browsers say it themselves over https, whatever a proxy does to Host.
+    origin, site = request.headers.get("Origin"), request.headers.get("Sec-Fetch-Site")
+    if site:
+        ok = site == "same-origin"
+    else:
+        # Another site can't set X-Forwarded-Host either.
+        ok = not origin or urlsplit(origin).netloc in (request.host, request.headers.get("X-Forwarded-Host"))
+    return None if ok else Response(
+        "This form was sent from another page, so nothing was changed. If you open the launchpad "
+        "through a reverse proxy, let the proxy pass on the Host header.\n", 403)
+
+
+@app.after_request
+def _headers(reply: Response) -> Response:
+    if request.endpoint != "static":
+        reply.headers["Cache-Control"] = "no-store"
+    reply.headers["X-Frame-Options"] = "DENY"
+    return reply
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +212,44 @@ def require_auth(fn):
 # ---------------------------------------------------------------------------
 
 @app.route("/")
+def launchpad():
+    return render_template("launchpad.html", data=_snapshot())
+
+
+@app.route("/status.json")
+def status_json():
+    return jsonify(_snapshot())
+
+
+def _snapshot() -> dict:
+    # The host the browser used, without the port ([::1]:80 keeps its brackets).
+    netloc = urlsplit(f"//{request.host}")
+    host = f"[{netloc.hostname}]" if ":" in (netloc.hostname or "") else netloc.hostname or "localhost"
+    # Behind the Incus proxies every port is moved up by the same number, so
+    # the difference between the port the browser used and ours is that number.
+    # They come in over loopback; another proxy or a port forward doesn't.
+    ours, shift = int(request.environ.get("SERVER_PORT") or 0), 0
+    if NATIVE and ours == LAST_PORT and (netloc.port or 0) > ours and request.remote_addr == "127.0.0.1":
+        shift = netloc.port - ours
+    return LAUNCHPAD.snapshot(_signed_in(), host, shift)
+
+
+@app.route("/signin")
+@require_auth
+def sign_in():
+    """The browser asks for the login, and then sends it with every page."""
+    return redirect(url_for("launchpad"))
+
+
+@app.route("/signout")
+def sign_out():
+    """static/app.js signs in here as "signed-out", so that the browser
+    remembers that instead of the real login."""
+    auth = request.authorization
+    return Response("", 200) if auth and auth.username == "signed-out" else _ask_login()
+
+
+@app.route("/settings")
 @require_auth
 def form_page():
     current = _current_env()
@@ -155,7 +267,11 @@ def _render_form(values: dict[str, str], problem: str | None = None):
     """
     sections: dict[str, list[dict]] = {}
     for f in env_io.FIELDS:
+        if not _shown(f):
+            continue
         entry = dict(f)
+        if f["name"] == "AUTO_UPDATE":
+            entry["note"] = _auto_update_note()
         entry["value"] = value = values.get(f["name"], "")
         if value and f["type"] == "select" and "choices" in f and value not in f["choices"]:
             # Set by hand in .env (a pinned image, say). Without an option of
@@ -170,6 +286,41 @@ def _render_form(values: dict[str, str], problem: str | None = None):
         problem=problem,
         native=NATIVE,
     )
+
+
+def _shown(field: dict) -> bool:
+    """Is this setting for the mode the editor runs in?"""
+    return field.get("only") in (None, "native" if NATIVE else "docker")
+
+
+def _auto_update_note() -> str:
+    """What the daily update did last, or why it never did anything."""
+    env = _current_env()
+    if not env.get("AUTO_UPDATE"):
+        if "watchtower" in restart_map.active_profiles(env):
+            return ("Watchtower is switched on in .env, but it only updates Docker "
+                    "containers and never did anything here. Pick a time instead.")
+        return ""
+    try:
+        ended, outcome, *major = AUTO_UPDATE_LOG.read_text(encoding="utf-8").split()
+        when = datetime.datetime.fromtimestamp(int(ended), _zone(env))
+    except (OSError, ValueError):
+        return "It has not run yet."
+    said = {"nothing-new": "nothing new.",
+            "updated": "installed updates.",
+            "failed": "failed. In the container, "
+                      "`journalctl -u torrent-update` says why."}.get(outcome, outcome)
+    if major:
+        said += (f" Version {major[0]} is out and waits for you: read its release notes, "
+                 "then type `update` in the container.")
+    return f"Last run {when:%Y-%m-%d %H:%M}: {said}"
+
+
+def _zone(env: dict[str, str]) -> datetime.tzinfo:
+    try:
+        return zoneinfo.ZoneInfo(env.get("TZ") or "UTC")
+    except (ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
+        return datetime.timezone.utc
 
 
 @app.route("/preview", methods=["POST"])
@@ -187,7 +338,10 @@ def preview():
     if NATIVE:
         services, seeders, remove, all_services = _native_plan(
             services, seeders, all_services, set(changed), submitted)
-    session["pending"] = submitted
+    while len(PENDING) >= PENDING_MAX:
+        del PENDING[next(iter(PENDING))]
+    session["pending"] = token = secrets.token_urlsafe(16)
+    PENDING[token] = submitted
     if not changed:
         # Offer to apply .env again, for example after an Apply that failed
         # half-way (the values were already saved then).
@@ -206,7 +360,7 @@ def preview():
 @app.route("/apply", methods=["POST"])
 @require_auth
 def apply():
-    submitted = session.pop("pending", None)
+    submitted = PENDING.pop(session.pop("pending", ""), None)
     if not submitted:
         flash("Session expired, resubmit the form.", "error")
         return redirect(url_for("form_page"))
@@ -230,8 +384,7 @@ def apply():
     log: list[str] = [f"Wrote {ENV_PATH}"]
     if NATIVE:
         services = _apply_native(changed_keys, services, seeders, log)
-        return render_template("applied.html", log=log, services=services,
-                               env=submitted, native=True)
+        return render_template("applied.html", log=log, services=services, native=True)
     if not changed_keys:    # "Apply again": start whatever does not run
         services = sorted(restart_map.all_services(submitted))
 
@@ -294,8 +447,7 @@ def apply():
         # removed: `up` never touches it again.
         ok = _compose(log, "rm", "-s", "-f", *remove) and ok
 
-    return render_template("applied.html", log=log, services=services,
-                           env=submitted, failed=not ok)
+    return render_template("applied.html", log=log, services=services, failed=not ok)
 
 
 def _compose(log: list[str], *args: str, timeout: int = 180) -> bool:
@@ -315,84 +467,6 @@ def _compose(log: list[str], *args: str, timeout: int = 180) -> bool:
     if proc.returncode != 0:
         log.append(f"[exit {proc.returncode}]")
     return proc.returncode == 0
-
-
-@app.route("/indexers")
-@require_auth
-def indexers_page():
-    client = _jackett_client()
-    if not client or not client.ping():
-        return render_template("indexers.html", up=False, configured=[], available=[])
-    try:
-        configured = client.list_indexers(configured=True)
-        available = client.list_indexers(configured=False)
-    except JackettError as problem:
-        flash(str(problem), "error")
-        configured = available = []
-    return render_template(
-        "indexers.html", up=True,
-        configured=configured, available=available,
-    )
-
-
-@app.route("/indexers/<indexer_id>/configure", methods=["GET", "POST"])
-@require_auth
-def indexer_configure(indexer_id: str):
-    client = _jackett_client()
-    if not client:
-        flash("Jackett isn't set up yet.", "error")
-        return redirect(url_for("indexers_page"))
-    posted: list[dict] = []
-    if request.method == "POST":
-        posted = _posted_indexer_config(request.form)
-        try:
-            client.configure(indexer_id, posted)
-        except JackettError as problem:
-            flash(f"Not saved. {problem}", "error")
-        else:
-            flash(f"Indexer {indexer_id} configured.", "ok")
-            return redirect(url_for("indexers_page"))
-    try:
-        schema = client.get_config_schema(indexer_id)
-    except JackettError as problem:
-        flash(str(problem), "error")
-        return redirect(url_for("indexers_page"))
-    # After a refusal, keep what was typed. A captcha is new each time.
-    typed = {item["id"]: item for item in posted if "captcha" not in item["id"].lower()}
-    for item in schema:
-        item.update(typed.get(item.get("id"), {}))
-    return render_template("indexer_configure.html", indexer_id=indexer_id,
-                           schema=schema, input_types=INPUT_TYPES)
-
-
-def _posted_indexer_config(form) -> list[dict]:
-    """The indexer form as Jackett wants it. The form lists its own fields, because
-    a browser doesn't send an unticked box and asking Jackett again would replace
-    the captcha that was just answered."""
-    config = []
-    for entry in form.getlist("field"):
-        kind, _, iid = entry.partition(":")
-        if kind == "inputbool":
-            config.append({"id": iid, "value": f"f_{iid}" in form})
-        elif kind == "inputcheckbox":
-            config.append({"id": iid, "values": form.getlist(f"f_{iid}")})
-        else:
-            config.append({"id": iid, "value": form.get(f"f_{iid}", "")})
-    return config
-
-
-@app.route("/indexers/<indexer_id>/delete", methods=["POST"])
-@require_auth
-def indexer_delete(indexer_id: str):
-    client = _jackett_client()
-    try:
-        if not client:
-            raise JackettError("Jackett isn't set up yet.")
-        client.delete(indexer_id)
-        flash(f"Removed {indexer_id}.", "ok")
-    except JackettError as problem:
-        flash(f"Could not remove {indexer_id}. {problem}", "error")
-    return redirect(url_for("indexers_page"))
 
 
 # ---------------------------------------------------------------------------
@@ -560,9 +634,14 @@ def _native_check(submitted: dict[str, str]) -> str | None:
 
 def _collect_form(form) -> dict[str, str]:
     out: dict[str, str] = {}
+    current = _parse_env(ENV_PATH)
     for f in env_io.FIELDS:
         name = f["name"]
-        if f["type"] == "toggle":
+        if not _shown(f):
+            # Not on the page: keep what .env has, whatever was posted.
+            if name in current:
+                out[name] = current[name]
+        elif f["type"] == "toggle":
             out[name] = "on" if form.get(name) == "on" else "off"
         elif f["type"] == "checklist":
             ticked = form.getlist(name)
@@ -607,32 +686,50 @@ def _make_filebrowser_dir(fb_dir: Path, env: dict[str, str]) -> str:
     return f"Created {fb_dir}"
 
 
-def _jackett_client() -> JackettClient | None:
-    env = _parse_env(ENV_PATH)
-    port = env.get("JACKETT_PORT", "9117")
-    config_root = Path(env.get("CONFIG_PATH") or "./configs")
-    if not config_root.is_absolute():
-        config_root = (REPO / config_root).resolve()
-    sc = config_root / "jackett" / "Jackett" / "ServerConfig.json"
-    if not sc.exists():
-        return None
-    try:
-        data = json.loads(sc.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
-    api_key = data.get("APIKey")
-    if not api_key:
-        return None
-    return JackettClient(f"http://127.0.0.1:{port}", api_key)
-
-
 # ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
-    host, _, port_s = BIND.partition(":")
-    port = int(port_s or "9191")
-    print(f"env-editor listening on http://{host}:{port}  (basic auth required)")
+def _addresses(bind: str) -> list[tuple[str, int]]:
+    """0.0.0.0:80,0.0.0.0:9191 as (host, port) pairs."""
+    pairs = []
+    for part in bind.split(","):
+        host, _, port = part.strip().rpartition(":") if ":" in part else (part.strip(), "", "")
+        pairs.append((host.strip("[]") or "0.0.0.0", int(port or "9191")))
+    return pairs
+
+
+ADDRESSES = _addresses(BIND)
+LAST_PORT = ADDRESSES[-1][1]
+LAUNCHPAD = status.Launchpad(REPO, NATIVE, _current_env, lambda: _parse_env(ENV_EXAMPLE), _config_root)
+
+
+class Handler(WSGIRequestHandler):
+    timeout = 60            # seconds a browser may keep a connection idle
+
+    def log_request(self, code="-", size="-") -> None:
+        """Not each look at the page: an open one asks every few seconds."""
+        if self.command != "GET" or str(code)[:1] not in "23":
+            super().log_request(code, size)
+
+
+def main() -> None:
+    if sys.argv[1:] == ["--first-login"]:
+        return      # loading this file made and printed it
+    for host, port in ADDRESSES[:-1]:
+        try:
+            extra = make_server(host, port, app, threaded=True, request_handler=Handler)
+        except (OSError, SystemExit) as problem:    # werkzeug exits when a port is taken
+            why = f" ({problem})" if isinstance(problem, OSError) else ""
+            print(f"launchpad: not on port {port}{why}; something else may be using it")
+            continue
+        threading.Thread(target=extra.serve_forever, daemon=True).start()
+        print(f"launchpad listening on http://{host}:{port}")
+    host, port = ADDRESSES[-1]
+    print(f"launchpad listening on http://{host}:{port}  (Settings needs the login)")
     print(f"repo root: {REPO}")
-    app.run(host=host, port=port, debug=False)
+    make_server(host, port, app, threaded=True, request_handler=Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

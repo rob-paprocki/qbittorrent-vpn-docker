@@ -467,9 +467,16 @@ def pct_exec(argv: list[str]) -> None:
         sys.exit(0 if ok else 1)
     if len(inner) == 2 and inner[0] == "cat":
         f = pushed / inner[1].strip("/").replace("/", "__")
+        # PCT_SHIM_DOTENV=FILE: the settings native/install.sh would have made.
+        if inner[1] == "/opt/torrent-stack/.env" and os.environ.get("PCT_SHIM_DOTENV"):
+            f = Path(os.environ["PCT_SHIM_DOTENV"])
         if not f.is_file():
             fail(f"cat: {inner[1]}: No such file or directory", 1)
         sys.stdout.buffer.write(f.read_bytes())
+        sys.exit(0)
+    if inner[-1:] == ["http://127.0.0.1/status.json"]:
+        # PCT_SHIM_PORT80_TAKEN=1: another web server has the launchpad's port 80.
+        print("<h1>It works!</h1>" if os.environ.get("PCT_SHIM_PORT80_TAKEN") == "1" else '{"vpn": {}}')
         sys.exit(0)
     if re.search(r"(^| )hostname -I( |$)", joined):
         # PCT_SHIM_NO_IP=1: the guest never gets an address (DHCP broken).

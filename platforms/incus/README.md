@@ -1,6 +1,6 @@
 # Incus installer
 
-`platforms/incus/install.sh` sets up the whole torrent stack in one Incus **system container**: Gluetun (VPN), qBittorrent with VueTorrent, Jackett, a Cloudflare solver ([Byparr or FlareSolverr](../docker/README.md#the-cloudflare-solver)), FileBrowser and the env-editor, all as systemd services inside one Debian 13 container. You run one command, answer a few questions (or none), and open the env-editor in a browser to enter your VPN details.
+`platforms/incus/install.sh` sets up the whole torrent stack in one Incus **system container**: Gluetun (VPN), qBittorrent with VueTorrent, Jackett, a Cloudflare solver ([Byparr or FlareSolverr](../docker/README.md#the-cloudflare-solver)), FileBrowser and the launchpad, all as systemd services inside one Debian 13 container. You run one command, answer a few questions (or none), and open the launchpad in a browser to enter your VPN details.
 
 It runs wherever the `incus` command can manage your Incus server: on the Incus host itself, or on another computer whose `incus` client is set up for that server (see [Remote Incus servers](#remote-incus-servers)).
 
@@ -13,7 +13,7 @@ What the script does, in order:
 5. Optionally mounts a downloads folder from the host, with the right file ownership.
 6. Copies this repository into the container at `/opt/torrent-stack` (or `git clone`s it there) and runs `native/install.sh install`, which installs and starts everything.
 7. In the default network mode, adds Incus **proxy devices** so the web UIs are reachable on the host's own address.
-8. Prints the web addresses and the env-editor login.
+8. Prints the web addresses and the launchpad login.
 
 The VPN kill switch, the services and their configuration are the job of `native/install.sh`, which is the same on Proxmox and Incus. This script only builds and wires up the container around it.
 
@@ -40,8 +40,8 @@ On a terminal with `whiptail` you get a short wizard:
 1. **Proceed?** Yes.
 2. **Default or Advanced.** *Default* creates a container called `torrent-stack` with 2 CPUs and 4 GiB, on Incus's bridge, with the web UIs published on the host's address and downloads kept inside the container. *Advanced* asks for each setting (name, image, project, profiles, storage pool, disk size, CPU, memory, network mode, time zone, PUID/PGID, downloads folder, start with Incus).
 3. Wait. The first install takes several minutes, longer on a slow connection or CPU (Gluetun is compiled from source).
-4. Copy the **env-editor login** printed at the end (also saved inside the container in `/root/torrent-stack.creds`). In proxy mode the summary shows only the user and password there: open the host addresses listed above them. The output of `native/install.sh`, shown just before the summary, leaves out the container's own addresses in proxy mode too and points to the summary. The creds file itself lists the container's own address, which other machines on your LAN cannot reach.
-5. Open the env-editor URL, fill in your VPN details, press **Preview changes**, then **Apply**. Gluetun, qBittorrent, Jackett and the solver start once real VPN settings are saved; until then only the env-editor and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so the editor refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
+4. Copy the **launchpad login** printed at the end (also saved inside the container in `/root/torrent-stack.creds`). In proxy mode the summary shows only the user and password there: open the host addresses listed above them. The output of `native/install.sh`, shown just before the summary, leaves out the container's own addresses in proxy mode too and points to the summary. The creds file itself lists the container's own address, which other machines on your LAN cannot reach.
+5. Open the launchpad's address, choose **Settings**, log in, fill in your VPN details, press **Preview changes**, then **Apply**. Gluetun, qBittorrent, Jackett and the solver start once real VPN settings are saved; until then only the launchpad and FileBrowser run. Set a qBittorrent user and password there too: the password is also FileBrowser's (user `admin`), so Settings refuses `admin` and anything under 5 or over 72 bytes, with **Not saved**.
 
 Without the wizard (no terminal, `--unattended`, or `TS_UNATTENDED=1`), set what you need as environment variables. Example: a container on the LAN bridge `br0` with downloads on `/tank/downloads`:
 
@@ -102,13 +102,13 @@ The container sits on Incus's own bridge (normally `incusbr0`, a private network
 | `proxy-flaresolverr` | `tcp:0.0.0.0:8191` | `tcp:127.0.0.1:8191` |
 | `proxy-filebrowser` | `tcp:0.0.0.0:8081` | `tcp:127.0.0.1:8081` |
 
-(The ports are the ones in the container's `.env`; `TS_PROXY_ADDRESS` and `TS_PROXY_PORT_OFFSET` change the host side, except for qBittorrent: see below.) You open `http://<incus-host>:9191` and so on.
+(The ports are the ones in the container's `.env`; `TS_PROXY_ADDRESS` and `TS_PROXY_PORT_OFFSET` change the host side, except for qBittorrent: see below.) Open the launchpad at `http://<incus-host>:9191`; its tiles link to the other addresses. Its port 80 stays inside the container, because the host may need its own.
 
 Good to know:
 
 * **Nothing else on the host may use those ports.** If one is taken during the install, the script says so, leaves that UI unpublished (the summary marks it) and keeps going. Free the port, or pick other ports (see [Changing the host ports or address later](#changing-the-host-ports-or-address-later)), then run `--sync-ports`, which exits with an error until every UI is published.
 * **A port that becomes busy later stops the whole container from starting.** Incus refuses to start a container when one of its proxy devices cannot listen ("Failed to listen on 0.0.0.0:9117 ... address already in use"), and that takes the VPN, the kill switch and every UI down with it. This also happens at boot with `boot.autostart`. `--sync-ports`, `--update` and `--resume` recover from it: they remove the proxy devices, start the container, and add them back, leaving out (and reporting) the busy one. By hand: `incus config device remove torrent-stack proxy-jackett` (the device for the busy port), then `incus start torrent-stack`.
-* **After changing a port in the env-editor** (for example `QBIT_WEBUI_PORT`), the proxy device still points at the old one. Re-publish:
+* **After changing a port in Settings** (for example `QBIT_WEBUI_PORT`), the proxy device still points at the old one. Re-publish:
 
   ```bash
   bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/incus/install.sh)" install.sh --sync-ports torrent-stack
@@ -117,7 +117,7 @@ Good to know:
   (`--update` does this too.)
 * **Inside the container, every visitor comes from `127.0.0.1`.** These are Incus's non-NAT proxy devices: Incus opens a fresh connection from inside the container for each client. That is what makes them work with the kill switch whether the VPN is up or down (loopback traffic is always allowed). Two consequences:
   * **Never turn on qBittorrent's "Bypass authentication for clients on localhost"** (Tools → Options → Web UI). In this mode it would let everyone who can reach the host in without a password. It is off by default.
-  * **Wrong qBittorrent logins lock everyone out.** qBittorrent counts failed logins per client address and, after 5 of them, bans that address for an hour (its defaults). Here every client has the same address, so a mistyped password, or an \*arr app still using an old password after you changed it in the env-editor, locks out every browser and app, *and* the port-forwarding script, which logs in from inside the container. While the ban lasts, a newly forwarded VPN port is not passed on to qBittorrent. The symptom is "Your IP address has been banned after too many failed authentication attempts" in the web UI. Wait an hour, or restart qBittorrent to clear the ban (bans are kept in memory): `incus exec torrent-stack -- systemctl restart torrent-qbittorrent`. If several apps or people log in to qBittorrent, prefer `lan` mode, where every client keeps its own address.
+  * **Wrong qBittorrent logins lock everyone out.** qBittorrent counts failed logins per client address and, after 5 of them, bans that address for an hour (its defaults). Here every client has the same address, so a mistyped password, or an \*arr app still using an old password after you changed it in Settings, locks out every browser and app, *and* the port-forwarding script, which logs in from inside the container. While the ban lasts, a newly forwarded VPN port is not passed on to qBittorrent. The symptom is "Your IP address has been banned after too many failed authentication attempts" in the web UI. Wait an hour, or restart qBittorrent to clear the ban (bans are kept in memory): `incus exec torrent-stack -- systemctl restart torrent-qbittorrent`. If several apps or people log in to qBittorrent, prefer `lan` mode, where every client keeps its own address.
 
 #### Changing the host ports or address later
 
@@ -127,14 +127,14 @@ Set `TS_PROXY_PORT_OFFSET` and/or `TS_PROXY_ADDRESS` on `--sync-ports` (or `--up
 TS_PROXY_PORT_OFFSET=10000 bash -c "$(curl -fsSL https://raw.githubusercontent.com/rob-paprocki/qbittorrent-vpn-docker/main/platforms/incus/install.sh)" install.sh --sync-ports torrent-stack
 ```
 
-That publishes the env-editor, Jackett, FlareSolverr and FileBrowser on 19191, 19117, 18191 and 18081. **qBittorrent stays on its own port** (8090 unless you changed it); the script says so. `TS_PROXY_ADDRESS=192.168.100.10` (one of the host's own addresses) publishes them on that address only; `TS_PROXY_ADDRESS=0.0.0.0` goes back to all addresses.
+That publishes the launchpad, Jackett, FlareSolverr and FileBrowser on 19191, 19117, 18191 and 18081. **qBittorrent stays on its own port** (8090 unless you changed it); the script says so. `TS_PROXY_ADDRESS=192.168.100.10` (one of the host's own addresses) publishes them on that address only; `TS_PROXY_ADDRESS=0.0.0.0` goes back to all addresses.
 
 #### qBittorrent's port and the offset
 
 qBittorrent checks the port in every request's `Host` header against the port it listens on, and answers `401 Unauthorized` to everything when they differ (its protection against DNS rebinding; its log then says "WebUI: Invalid Host header, port mismatch"). The browser sends the host-side port, so qBittorrent's host port must equal `QBIT_WEBUI_PORT` in the container. That is why:
 
 * On a **new install** with `TS_PROXY_PORT_OFFSET`, the script also sets `QBIT_WEBUI_PORT` in the container's new `.env` to 8090 + offset (it says so), so every UI moves by the offset.
-* **Changing the offset later** moves every UI except qBittorrent. To move qBittorrent, change `QBIT_WEBUI_PORT` in the env-editor (to a free host port), press Apply, then run `--sync-ports`.
+* **Changing the offset later** moves every UI except qBittorrent. To move qBittorrent, change `QBIT_WEBUI_PORT` in Settings (to a free host port), press Apply, then run `--sync-ports`.
 
 Turning off qBittorrent's Host header check would also work, but it weakens that protection, so the script does not do it.
 * A host firewall (ufw, firewalld, nftables) must allow the published ports from your LAN.
@@ -142,7 +142,7 @@ Turning off qBittorrent's Host header check would also work, but it weakens that
 
 ### `lan`: the container gets its own LAN address
 
-The container's network card is attached to your LAN, so it gets an address from your router like any other machine, and you open `http://<container-ip>:9191`. No proxy devices are used and nothing is published on the host.
+The container's network card is attached to your LAN, so it gets an address from your router like any other machine, and you open the launchpad at `http://<container-ip>`. No proxy devices are used and nothing is published on the host.
 
 * **Bridge** (`TS_LAN_PARENT=br0`, a Linux bridge on the host that contains your LAN card): `nictype=bridged`. The host and the container can reach each other. This is the usual homelab setup.
 * **Network card** (`TS_LAN_PARENT=enp3s0`): `nictype=macvlan`. No bridge needed, but **the host itself cannot reach the container** over macvlan (a Linux limitation, see the Incus NIC docs); other machines on the LAN can.
@@ -205,6 +205,8 @@ This starts the container if it is stopped and runs `native/install.sh self-upda
 
 Then the script re-publishes the proxy ports. Your `.env`, app settings and downloads are kept. A checkout updates from its own `origin` (the repository it was cloned from, which may be your fork).
 
+To have the container update itself every day, pick a time under **Automatic updates** in the launchpad's Settings tab ([details](../../native/README.md#automatic-updates)). That runs the three steps above.
+
 **Your live app settings win over the repository's seed files.** The repository tracks two starting configs, `configs/qbittorrent/qBittorrent/qBittorrent.conf` and `configs/jackett/Jackett/ServerConfig.json`, and the apps rewrite them in place once they run. A plain `git pull` would refuse to update whenever a new commit changes one of them, so don't use it. `self-update` updates every file outside `configs/` and never writes into `configs/` (those folders belong to the apps' user), so your live files stay exactly as they are.
 
 **While the VPN is down, the update cannot download anything**: once Gluetun runs, even root in the container reaches the internet only through the VPN. `self-update` says so and stops; stop Gluetun (`incus exec torrent-stack -- systemctl stop torrent-gluetun`), run the update, then start it again (`incus exec torrent-stack -- systemctl start torrent-gluetun`). The kill switch keeps the apps offline meanwhile.
@@ -244,7 +246,7 @@ If a later host kernel lacks the module, Incus refuses to start the container (a
 * The container is **unprivileged** and `security.nesting` is **not** set: the stack runs no containers inside, and its services start without it. The script refuses to continue if a profile makes the container privileged.
 * `/dev/net/tun` inside the container is root-owned with mode 0660 (the Incus default for `unix-char` devices). Only Gluetun, which runs as root, opens it.
 * **Downloads folder and `shift=true`.** With the `idmap` mapping (what `auto` picks when it can), only `PUID`/`PGID` are the same inside and outside; root in the container is still an ordinary high uid on the host, including on the downloads folder. With `shift=true` (picked by `auto` only when `idmap` cannot be used, or when you ask for it), *every* container id is the same host id on that folder, so **root in the container is root on that folder**. Gluetun and the env-editor run as root and face the network, so a compromise of either could leave setuid-root programs in the host's downloads folder. Incus does not mount host folders `nosuid`. If you use `shift`, mount the host filesystem that holds the folder with `nosuid`, or on ZFS run `zfs set setuid=off tank/downloads`, and never run programs from the downloads folder on the host.
-* The env-editor and FileBrowser are published on every host address in proxy mode (as in the Docker stack). Use `TS_PROXY_ADDRESS` or a host firewall if the host is reachable from untrusted networks.
+* The launchpad and FileBrowser are published on every host address in proxy mode (as in the Docker stack). Use `TS_PROXY_ADDRESS` or a host firewall if the host is reachable from untrusted networks.
 * In proxy mode, qBittorrent sees every client as `127.0.0.1` (see [proxy mode](#proxy-default-incuss-bridge-plus-proxy-devices)): keep "Bypass authentication for clients on localhost" off, and expect one client's wrong passwords to lock out everyone for an hour.
 * `TS_GUEST_PROXY` is passed to `incus exec` on its command line, which other users of the machine can see, so a proxy URL with a password is refused.
 * As root on the Incus host, the script changes the owner of the downloads folder. To keep a typo from handing a system folder to uid 1000, system folders and bare top folders are refused (after following symlinks), and a folder that already holds someone else's files keeps its owner unless `TS_FORCE=1`.
@@ -276,7 +278,7 @@ The script is written for and tested on **Incus 6.0 LTS** and uses only commands
 * One container per stack. Running two copies on one host in proxy mode needs different ports for the second: install it with `TS_PROXY_PORT_OFFSET` (which also gives its qBittorrent its own port; see [qBittorrent's port](#qbittorrents-port-and-the-offset)).
 * Proxy mode is IPv4 only (the proxy devices listen on an IPv4 address).
 * Proxy mode hides the clients' real addresses from the apps (they all see `127.0.0.1`). Incus's NAT-mode proxy devices would keep them, but they need a static container address and a specific host address, which this script does not set up; use `lan` mode if the real addresses matter to you.
-* Port changes made in the env-editor only reach the host's proxy devices when you run `--sync-ports` (or `--update`): the devices are host-side settings that a change inside the container cannot move.
+* Port changes made in Settings only reach the host's proxy devices when you run `--sync-ports` (or `--update`): the devices are host-side settings that a change inside the container cannot move.
 * Static addresses are only set up in lan mode, and only on images that configure `eth0` with systemd-networkd (the `images:debian/13` image does).
 * `TS_SOURCE_DIR` updates copy changed and new files but do not delete files that were removed from the source.
 * The client must be Linux with bash 4.4+ and GNU tar (for `TS_SOURCE_DIR`).
@@ -338,9 +340,9 @@ On a spare machine with Incus (as root): `bash platforms/incus/tests/run-tests.s
 
 ## Troubleshooting
 
-* **"Could not publish ... address already in use"**: another program on the host uses that port. Free it, or move the UIs with `TS_PROXY_PORT_OFFSET=10000 ... --sync-ports torrent-stack` (see [Changing the host ports or address later](#changing-the-host-ports-or-address-later)), or change the app's port in the env-editor and then run `--sync-ports`. For qBittorrent only the last one works (see [qBittorrent's port](#qbittorrents-port-and-the-offset)).
+* **"Could not publish ... address already in use"**: another program on the host uses that port. Free it, or move the UIs with `TS_PROXY_PORT_OFFSET=10000 ... --sync-ports torrent-stack` (see [Changing the host ports or address later](#changing-the-host-ports-or-address-later)), or change the app's port in the launchpad and then run `--sync-ports`. For qBittorrent only the last one works (see [qBittorrent's port](#qbittorrents-port-and-the-offset)).
 * **qBittorrent answers 401 to everything (even the login page) through the host port**: its host port differs from `QBIT_WEBUI_PORT` in the container, for example after a proxy device was edited by hand. Run `--sync-ports torrent-stack`, which publishes it on its own port again.
-* **Lost the env-editor login**: `incus exec torrent-stack -- bash /opt/torrent-stack/native/install.sh reset-login` makes a new password, prints it once and saves it in `/root/torrent-stack.creds` in the container. Until you set a real qBittorrent login, FileBrowser uses the same new password.
+* **Lost the launchpad login**: `incus exec torrent-stack -- bash /opt/torrent-stack/native/install.sh reset-login` makes a new password, prints it once and saves it in `/root/torrent-stack.creds` in the container. Until you set a real qBittorrent login, FileBrowser uses the same new password.
 * **The container does not start: "Error occurred when starting proxy device ... Failed to listen on ..."**: a host port of one of the UIs was taken while the container was stopped (or before the host booted). Run `--sync-ports torrent-stack`: it starts the container without the busy port and tells you which one it is. Or remove that device by hand: `incus config device remove torrent-stack proxy-<name>` (names: `proxy-env-editor`, `proxy-qbittorrent`, `proxy-jackett`, `proxy-flaresolverr`, `proxy-filebrowser`), then `incus start torrent-stack`.
 * **qBittorrent says "Your IP address has been banned after too many failed authentication attempts"** (proxy mode): someone, or an app, used a wrong password 5 times; everyone shares 127.0.0.1 in proxy mode. Fix the password in that app, then wait an hour or run `incus exec torrent-stack -- systemctl restart torrent-qbittorrent`.
 * **"Container 'torrent-stack' is left over from an install whose setup failed"** or **"--resume cannot finish it"**: the first install stopped before anything was installed. `incus delete --force torrent-stack`, then install again.

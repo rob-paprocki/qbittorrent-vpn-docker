@@ -1,0 +1,20 @@
+{# status.py makes the data, static/launchpad.js the page from it, now and
+   every few seconds. #}
+{% extends "base.html" %}
+{% block body %}
+<div class="top">
+  <h1>Torrent stack</h1>
+  <p id="vpn" role="status"></p>
+  <p id="hint"></p>
+</div>
+<noscript><p class="card">This page needs JavaScript. The Settings tab works without it.</p></noscript>
+<div id="tiles" role="group" aria-label="Apps"></div>
+<div id="lists">
+  <section class="card list" id="jobs" hidden></section>
+  <section class="card list" id="newest" hidden></section>
+</div>
+{% endblock %}
+{% block script %}
+<script type="application/json" id="data">{{ data|tojson }}</script>
+<script src="{{ url_for('static', filename='launchpad.js') }}" data-url="{{ url_for('status_json') }}"></script>
+{% endblock %}

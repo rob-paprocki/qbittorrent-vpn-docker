@@ -5,7 +5,8 @@ name: installers
 # VPN. Nothing is installed system-wide: the only downloads are PyYAML, into
 # a venv in $RUNNER_TEMP (a scratch folder the runner deletes after the
 # job), and the two container images the Discord helper runs in, and the scripts only write there, in the checkout and in temporary
-# folders they delete again. Only the Docker installer's tests use sudo.
+# folders they delete again. Only the Docker installer's and the launchpad
+# service's tests use sudo.
 #
 # Not run here: the other platforms' full test suites
 # (platforms/*/tests/run-tests.sh) and the end-to-end tests. They need root, private mount namespaces, Incus or
@@ -20,6 +21,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # .github/workflows/update-pins.yml starts it for its pull request.
+  workflow_dispatch:
 
 # Read the code, nothing else.
 permissions:
@@ -203,6 +206,25 @@ jobs:
           # tests use a private mount namespace. Docker, the repository and
           # the tun device are stand-ins; nothing is downloaded.
           sudo bash platforms/docker/tests/run-tests.sh
+
+  launchpad:
+    name: launchpad and settings (scripts/env-editor/tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: scripts/env-editor/tests/run-tests.sh
+        run: |
+          # The web app in Docker and in native mode, with a stub docker. The
+          # Python packages are the locked ones, in a temporary venv.
+          bash scripts/env-editor/tests/run-tests.sh
+
+      - name: scripts/env-editor/tests/check-service.sh
+        run: |
+          # The real scripts/setup.sh: installs its systemd service on this
+          # runner, looks at it and removes it again.
+          bash scripts/env-editor/tests/check-service.sh
 
   native-env-parsing:
     name: .env parsing and seeding CLI (native/tests/check-env-parsing.sh)

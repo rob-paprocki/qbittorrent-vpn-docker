@@ -2,9 +2,10 @@
 #
 # scripts/env-editor/tests/run-tests.sh
 #
-# Purpose: test the env-editor web app (app.py) in Docker mode and in native
-# mode with Flask's test client: what it refuses before saving and what its
-# Apply writes. Nothing runs against a real stack: the app works on a
+# Purpose: test the launchpad and env-editor web app (app.py) in Docker mode
+# and in native mode with Flask's test client: who sees what, what it refuses
+# before saving and what its Apply writes. And what the launchpad shows
+# (status.py, scan.py) for made-up states. Nothing runs against a real stack: the app works on a
 # throwaway copy of the repo, and `docker` is a stub that logs its
 # arguments (and on `stop qbittorrent` writes qBittorrent.conf over, as
 # qBittorrent does). No root needed, no containers.
@@ -64,6 +65,9 @@ chmod +x "$WORK/shim/docker"
 creds=$("$PY" -I -B -c 'import bcrypt, json; print(json.dumps({"username": "admin", "password_hash": bcrypt.hashpw(b"test-pass", bcrypt.gensalt()).decode()}))')
 
 FAIL=0
+echo "== status.py and scan.py"
+"$PY" -I -B "$HERE/test_status.py" "$REPO" 2>&1 || FAIL=1
+
 for mode in docker native; do
   fx="$WORK/$mode"
   mkdir -p "$fx/native" "$fx/configs/env-editor"

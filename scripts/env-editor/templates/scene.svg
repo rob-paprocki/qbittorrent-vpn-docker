@@ -1,0 +1,11 @@
+<svg class="scene" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--sky)"/><stop offset="1" stop-color="var(--sky2)"/></linearGradient></defs>
+<rect width="1440" height="900" fill="url(#g)"/>
+<circle cx="1010" cy="130" r="58" fill="var(--sun)"/>
+<path fill="var(--far)" d="M0 330 170 235 300 300 470 190 610 290 760 170 905 285 1080 150 1230 270 1440 180V900H0Z"/>
+<path fill="var(--mid)" d="M0 420 200 330Q330 390 460 345T720 350L860 300Q980 380 1090 320T1440 340V900H0Z"/>
+<path fill="var(--near)" d="M0 500Q230 395 480 470 700 520 830 420 960 390 1100 440 1290 480 1440 410V900H0Z"/>
+<path fill="var(--water)" d="M868 398Q905 440 862 482 815 530 905 575 1010 625 930 700 850 780 960 900H1330Q1130 780 1165 690 1190 610 1030 560 945 530 958 482 965 440 912 396Z"/>
+<path fill="none" stroke="var(--foam)" stroke-width="7" stroke-linecap="round" d="M893 412Q928 445 900 480M905 520Q930 552 990 585M1060 610Q1110 650 1062 715M1010 760Q1020 820 1090 880M1110 760Q1130 800 1180 850"/>
+<path fill="var(--front)" d="M0 610Q260 520 560 600 760 660 830 760 880 830 900 900H0ZM1440 560Q1290 580 1230 660 1200 740 1330 900H1440Z"/>
+</svg>

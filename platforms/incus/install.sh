@@ -8,7 +8,7 @@
 # into it, optionally mounts a downloads folder from the host, copies or
 # clones this repository to /opt/torrent-stack inside it and hands off to
 # native/install.sh, which installs Gluetun, qBittorrent, Jackett,
-# FlareSolverr, FileBrowser and the env-editor as systemd services in that
+# FlareSolverr, FileBrowser and the launchpad as systemd services in that
 # one container. The web UIs are reached either through Incus proxy devices
 # on the host's own address, or on the container's own LAN address.
 #
@@ -75,7 +75,7 @@ readonly KEY_STAGE="user.torrent-stack.stage"
 readonly PROXY_SERVICES=(env-editor qbittorrent jackett flaresolverr filebrowser)
 declare -A PORT_KEY=([env-editor]="" [qbittorrent]=QBIT_WEBUI_PORT [jackett]=JACKETT_PORT
   [flaresolverr]=FLARESOLVERR_PORT [filebrowser]=FILEBROWSER_PORT)
-declare -A UI_LABEL=([env-editor]="env-editor (settings)" [qbittorrent]="qBittorrent (VueTorrent)"
+declare -A UI_LABEL=([env-editor]="Launchpad and settings" [qbittorrent]="qBittorrent (VueTorrent)"
   [jackett]="Jackett" [flaresolverr]="FlareSolverr" [filebrowser]="FileBrowser")
 
 TS_REF_SET=0
@@ -130,7 +130,7 @@ Usage (wherever the incus command can manage the Incus server):
                                    only the changed parts), then re-publish the
                                    web UI ports.
   install.sh --sync-ports [NAME]   Re-publish the web UI ports after changing them
-                                   in the env-editor (proxy network mode only).
+                                   in Settings (proxy network mode only).
   install.sh --resume NAME         Re-run the in-container install on a container
                                    this script created (after a failed run).
   install.sh --uninstall [NAME]    Delete the container (asks first; --yes skips
@@ -872,7 +872,7 @@ choose_settings() {
     validate_settings
     return
   fi
-  wt --title "TORRENT STACK (INCUS)" --yesno "This creates a new Debian 13 container on '${REMOTE}' running Gluetun (VPN), qBittorrent, Jackett, FlareSolverr, FileBrowser and the env-editor. Proceed?" 11 72 || exit_script
+  wt --title "TORRENT STACK (INCUS)" --yesno "This creates a new Debian 13 container on '${REMOTE}' running Gluetun (VPN), qBittorrent, Jackett, FlareSolverr, FileBrowser and the launchpad. Proceed?" 11 72 || exit_script
   if wt --title "SETTINGS" --yes-button Default --no-button Advanced --yesno \
     "Use default settings?\n\nDefault: container '${NAME}', ${CPU} CPUs, ${MEMORY}, Incus's bridge with the web UIs on this host's address, downloads on the container disk." 13 72; then
     header_info
@@ -1482,7 +1482,7 @@ apply_proxy_overrides() {
     msg_ok "Host port offset for ${NAME} is now ${TS_PROXY_PORT_OFFSET}"
     read_guest_ports
     [[ -n "${GUEST_PORT[qbittorrent]:-}" ]] &&
-      msg_warn "qBittorrent stays on host port ${GUEST_PORT[qbittorrent]} (its QBIT_WEBUI_PORT): qBittorrent refuses requests whose port differs from its own, so the offset does not apply to it. To move it, change QBIT_WEBUI_PORT in the env-editor, then run --sync-ports."
+      msg_warn "qBittorrent stays on host port ${GUEST_PORT[qbittorrent]} (its QBIT_WEBUI_PORT): qBittorrent refuses requests whose port differs from its own, so the offset does not apply to it. To move it, change QBIT_WEBUI_PORT in the launchpad's Settings tab, then run --sync-ports."
   fi
   if [[ -n "${TS_PROXY_ADDRESS:-}" ]]; then
     valid_ipv4 "$TS_PROXY_ADDRESS" || die "Invalid TS_PROXY_ADDRESS '${TS_PROXY_ADDRESS}' (an IPv4 address of the host, or 0.0.0.0)."
@@ -1574,8 +1574,8 @@ sync_proxies() {
   if [[ "$PROXY_FAILED" == 1 ]]; then
     msg_warn "Some web UIs are not published. Free that host port, or pick other ports, then re-publish:"
     msg_warn "  other host ports for all UIs:  TS_PROXY_PORT_OFFSET=10000 $(rerun_cmd) --sync-ports ${NAME}"
-    msg_warn "  or change the port in the env-editor, then:  $(rerun_cmd) --sync-ports ${NAME}"
-    msg_warn "  (qBittorrent's host port is always its QBIT_WEBUI_PORT: for it, change that port in the env-editor.)"
+    msg_warn "  or change the port in Settings, then:  $(rerun_cmd) --sync-ports ${NAME}"
+    msg_warn "  (qBittorrent's host port is always its QBIT_WEBUI_PORT: for it, change that port in Settings.)"
   elif [[ "$changed" == 1 ]]; then
     msg_ok "Published the web UIs on ${PROXY_ADDR} (proxy devices)"
   else
@@ -1631,11 +1631,11 @@ print_credentials() {
   local creds l
   creds=$(guest cat "$GUEST_CREDS" </dev/null 2>/dev/null | grep -v '^[[:space:]]*#' || true)
   if [[ -z "$creds" ]]; then
-    echo "  env-editor login: as set earlier (first-run logins are only shown once)."
+    echo "  Launchpad login: as set earlier (first-run logins are only shown once)."
     echo "  Lost it? incus exec $(shown_inst) -- bash ${GUEST_DIR}/native/install.sh reset-login"
     return 0
   fi
-  # Every line of the file: the env-editor login, and FileBrowser's (the
+  # Every line of the file: the launchpad's login, and FileBrowser's (the
   # same password until a real qBittorrent login is set). The URLs in it
   # are the container's own address and ports. In proxy mode those cannot
   # be reached from the LAN (and differ with an offset), so only the login
@@ -1665,12 +1665,12 @@ print_next_steps() {
   local cmd
   cmd=$(rerun_cmd)
   echo
-  echo "  Next: open the env-editor, enter your VPN details and press Apply. Gluetun,"
+  echo "  Next: open its Settings tab, enter your VPN details and press Apply. Gluetun,"
   echo "  qBittorrent, Jackett and FlareSolverr start once real VPN settings are saved."
   echo "  Shell in the container:  incus exec $(shown_inst) -- bash"
   echo "  Update later:            ${cmd} --update ${NAME}"
   if [[ "$(inc config get "$INST" "$KEY_MODE" 2>/dev/null)" == proxy ]]; then
-    echo "  After changing a port in the env-editor, re-publish it:"
+    echo "  After changing a port in the settings, re-publish it:"
     echo "                           ${cmd} --sync-ports ${NAME}"
     echo "  Proxy mode: every visitor reaches the apps from 127.0.0.1 inside the container, so"
     echo "  5 wrong qBittorrent logins from anyone lock everyone out for an hour (see the README)."

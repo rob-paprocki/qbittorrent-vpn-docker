@@ -10,6 +10,31 @@ A new major version means an existing install may need manual steps when you upd
 
 ## [Unreleased]
 
+## [5.0.0] - 2027-01-01
+**Upgrading:** With plain Docker, press Ctrl+C in the env-editor if it's still open, run `git pull` in the stack folder, then `./scripts/setup.sh` once. The apps keep running. On Proxmox VE and Incus, type `update` in the container; Gluetun and the apps behind it restart once, because Gluetun's firewall has to open port 80. If you turned Watchtower on there, it never did anything: open **Settings**, pick a time under **Automatic updates** and press **Apply**.
+
+### Added
+
+- The launchpad, a start page for the stack. It shows whether the VPN is connected and through which country, whether each app runs, the download and upload speed, the number of indexers and how full the disk is, and it opens the apps. After signing in you also see what's downloading and your newest files, which open in FileBrowser.
+- Native installs (Proxmox VE, Incus): the launchpad answers on port 80, so the container's address is all you type. Port 9191 keeps working.
+- New Proxmox VE installs list the address of every app in the container's notes.
+- Native installs (Proxmox VE, Incus) can update themselves every day. Pick the hour under **Automatic updates** in Settings (`AUTO_UPDATE` in `.env`); it's off until you do. The page and `install.sh status` show when it last ran and how that went. A new major version is left for you to install, with one Discord message about it if you get `service` messages.
+- `native/update-pins.py` looks for new versions of the programs a native install downloads, and with `--write` pins them with their checksums.
+
+### Changed
+
+- The env-editor is now the launchpad's **Settings** tab, at the same address with the same login.
+- With plain Docker, `./scripts/setup.sh` no longer needs an open terminal: it installs the launchpad as a systemd service, `torrent-stack-launchpad`, that starts with the machine. `--foreground` runs it the old way, and so does a host without systemd.
+- Settings shows Watchtower only with Docker. On native installs it did nothing.
+
+### Removed
+
+- **Breaking:** the env-editor's **Indexers** tab. Add and configure indexers in Jackett, which the launchpad opens. The ones you added stay.
+
+### Security
+
+- What you entered in the settings form, the VPN key included, went into a browser cookie between **Preview changes** and **Apply**. Browsers send a cookie to every port of a host, so qBittorrent and Jackett got it too if you opened them in that time. It now stays on the server.
+
 ## [4.5.0] - 2026-12-29
 **Upgrading:** Docker installs have nothing to do. On Proxmox VE and Incus, run `bash /opt/torrent-stack/native/install.sh self-update` in the container once more; after that, `update` is enough.
 

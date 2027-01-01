@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}{{ "Not everything started" if failed else "Applied" }} - env-editor{% endblock %}
+{% block title %}{{ "Not everything started" if failed else "Applied" }} - Torrent stack{% endblock %}
 {% block body %}
 
-<h1>{{ "Saved, but not everything started" if failed else "Applied" }}</h1>
+<div class="page-head"><h1>{{ "Saved, but not everything started" if failed else "Applied" }}</h1></div>
 
 {% if failed %}
 <section class="card">
@@ -18,21 +18,17 @@
 {% if services and not failed %}
 <section class="card">
   <h2>Next</h2>
-  <p>Give the recycled services ~20 seconds, then check the stack:</p>
+  <p>The apps need about 20 seconds to come back. The <a href="{{ url_for('launchpad') }}">Launchpad</a> shows when they run, and opens them.</p>
+  <p>New here? Add the sites to search in <strong>Jackett</strong>, with <em>Add indexer</em>. qBittorrent's search uses them.</p>
   {%- if native %}
-  <p class="dim small">Native install: <code>bash native/install.sh status</code> in the container lists every unit; logs are in <code>journalctl -u torrent-&lt;service&gt;</code>.</p>
+  <p class="dim small">In the container, <code>bash native/install.sh status</code> lists every service, and <code>journalctl -u torrent-&lt;service&gt;</code> has its log.</p>
   {%- endif %}
-  <ul>
-    <li>qBittorrent WebUI: <code>http://&lt;host&gt;:{{ env.QBIT_WEBUI_PORT }}</code></li>
-    <li>Jackett: <code>http://&lt;host&gt;:{{ env.JACKETT_PORT }}</code></li>
-    <li>FileBrowser: <code>http://&lt;host&gt;:{{ env.FILEBROWSER_PORT }}</code></li>
-  </ul>
-  <p>If Jackett is up, <a href="{{ url_for('indexers_page') }}">add some indexers →</a></p>
 </section>
 {% endif %}
 
 <div class="actions">
-  <a href="{{ url_for('form_page') }}" class="button">← Back to settings</a>
+  <a href="{{ url_for('form_page') }}" class="button">Back to Settings</a>
+  <a href="{{ url_for('launchpad') }}" class="button primary">Open the Launchpad</a>
 </div>
 
 {% endblock %}

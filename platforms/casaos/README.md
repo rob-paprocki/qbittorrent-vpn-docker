@@ -125,7 +125,7 @@ Please **do not change the app in the dashboard's app settings dialog**:
 
 Two more things to avoid on CasaOS:
 
-* Do not run `docker compose` in `/DATA/AppData/torrent-stack`, and do not start the env-editor (`scripts/setup.sh`) here. Both start the repository's `compose.yaml` under the same project name and would take the containers away from CasaOS.
+* Do not run `docker compose` in `/DATA/AppData/torrent-stack`, and do not start the launchpad (`scripts/setup.sh`) here. Both start the repository's `compose.yaml` under the same project name and would take the containers away from CasaOS.
 * A `$` cannot be used in any value (password, key, path). CasaOS runs the app definition through variable substitution twice, so `$...` would silently turn into an empty value. The installer refuses such a value and says which one.
 
 ## Restarting
@@ -274,7 +274,7 @@ ZimaOS grew out of CasaOS and keeps its app system. Its services are called `zim
 * **No `$` in values** (see [Changing settings](#changing-settings)).
 * **One dashboard icon.** CasaOS gives an app one icon, which opens qBittorrent. Jackett, FlareSolverr and FileBrowser are on their ports.
 * **No IPv6 sysctl on kernels without IPv6.** `compose.yaml` turns IPv6 off inside Gluetun's network with a sysctl. On a kernel booted with `ipv6.disable=1` that sysctl does not exist and Docker refuses to start Gluetun. The installer then leaves it out, with a warning; with IPv6 switched off in the kernel nothing can leak over IPv6. `TS_IPV6_SYSCTL=on|off` overrides the check.
-* **The env-editor is not used here.** It runs `docker compose` on `compose.yaml`, which would take the containers away from CasaOS. Edit `.env` and run `--apply` instead.
+* **The launchpad is not used here.** It runs `docker compose` on `compose.yaml`, which would take the containers away from CasaOS. Edit `.env` and run `--apply` instead.
 * **Uninstalling deletes the images** (CasaOS does that).
 * **Port forwarding** only works with the providers listed in [Before you start](#before-you-start).
 

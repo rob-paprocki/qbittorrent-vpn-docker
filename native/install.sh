@@ -15,7 +15,7 @@
 #                           terminal runs this one
 #   apply [service...]      re-render configs from .env, restart services
 #   status                  one line per service
-#   reset-login             new env-editor password (lost login)
+#   reset-login             new launchpad password (lost login)
 #   uninstall [--purge]     remove services, kill switch and programs
 #
 # Copyright (c) 2025-2026 Rob Paprocki. MIT License (see LICENSE).
@@ -43,11 +43,15 @@ UNIT_DIR=/etc/systemd/system
 KILLSWITCH_TABLE=torrent_killswitch
 TORRENT_USER=torrent
 GLUETUN_USER=gluetun
-ENV_EDITOR_PORT=9191
+ENV_EDITOR_PORT=9191                  # also on port 80: see launchpad_url
 CREDS_FILE=/root/torrent-stack.creds
 # `update` in a terminal: runs self-update. Not in /usr/local/bin, which
 # `pct enter` and `pct exec` don't search.
 UPDATE_CMD=/usr/bin/update
+# When the daily update (AUTO_UPDATE) last ran and what came of it: "EPOCH
+# nothing-new|updated|failed [major version that waits]". The env-editor's
+# app.py reads it too.
+AUTO_UPDATE_LOG=$STATE/auto-update
 RUN_DIR=/run/torrent-stack            # root-only runtime files (lock, snapshots)
 LOCK_FILE=$RUN_DIR/install.lock
 TMPFILES_CONF=/etc/tmpfiles.d/torrent-stack.conf
@@ -126,6 +130,7 @@ on_exit() {
     # ends with the signal's own code whatever we do.
     if [[ "$rc" -eq 0 && -z "$FINISHED" ]]; then result=143 FAIL_REASON="it was interrupted"; fi
     [[ -z "$ON_EXIT" ]] || "$ON_EXIT" "$result"
+    record_auto_update "$result"
     report_result "$result"
     exit "$rc"
 }
@@ -149,6 +154,27 @@ report_result() {
         </dev/null >/dev/null 2>&1 9>&- || true
 }
 
+# The daily run (AUTO_UPDATE) leaves a line for `status` and the env-editor:
+# when it ended and what came of it. Without it a run that found nothing new
+# would look like no run at all, because that sends no message.
+AUTO=""          # set: this is the daily run
+HELD_MAJOR=""    # the new major version it left alone (major_step)
+record_auto_update() {
+    local outcome=nothing-new told="$STATE/major-version-told"
+    [[ -n "$AUTO" && -d "$STATE" ]] || return 0
+    if [[ "$1" -ne 0 ]]; then
+        outcome=failed
+    elif [[ ${#REPORT_LINES[@]} -gt 0 ]]; then
+        outcome=updated
+    fi
+    echo "$(date +%s) $outcome${HELD_MAJOR:+ $HELD_MAJOR}" >"$AUTO_UPDATE_LOG"
+    # One message per version, not one a day.
+    if [[ -n "$HELD_MAJOR" && "$(cat "$told" 2>/dev/null)" != "$HELD_MAJOR" ]]; then
+        REPORT_LINES+=("- version $HELD_MAJOR is out, but was **not installed**: a new major version can need steps by hand. Read its release notes, then type \`update\` in the container")
+        echo "$HELD_MAJOR" >"$told"
+    fi
+}
+
 usage() {
     cat <<EOF
 Usage: bash $TS_ROOT/native/install.sh <command>
@@ -160,6 +186,8 @@ Usage: bash $TS_ROOT/native/install.sh <command>
                           --ref switches to another branch or tag;
                           --no-os-upgrade skips the Debian package upgrade.
                           Short form: type 'update' in the terminal.
+                          --auto is for the daily run (AUTO_UPDATE in .env):
+                          it leaves a new major version for you to install.
   update                  Install components whose version in
                           native/versions.env changed and restart only those
                           (self-update runs this for you).
@@ -170,7 +198,7 @@ Usage: bash $TS_ROOT/native/install.sh <command>
       --seed=qbit         also re-seed qBittorrent's login from .env
       --no-restart        re-render only
   status                  One line per service: state and version.
-  reset-login             Lost the env-editor login: make a new password,
+  reset-login             Lost the launchpad login: make a new password,
                           print it once and save it in $CREDS_FILE.
   uninstall [--purge]     Remove services, kill switch and programs. Keeps
                           .env, configs/ and downloads unless --purge
@@ -812,6 +840,16 @@ swap_in() {  # move a staged component into place
     rm -rf "${LIB:?}/$c.old"
 }
 
+# The daily run gives a VPN that is reconnecting about five minutes. Without
+# the lock: you may be fixing the VPN in the env-editor right then.
+wait_for_internet() {
+    local tries
+    for tries in {1..10}; do
+        ! curl -fsS -o /dev/null --max-time 15 https://github.com || return 0
+        [[ "$tries" -eq 10 ]] || sleep 30
+    done
+}
+
 check_internet() {
     curl -fsS -o /dev/null --max-time 15 https://github.com && return 0
     if systemctl is-active --quiet torrent-gluetun; then
@@ -866,7 +904,7 @@ converge_components() {
         msg_ok "Installed $c ($new)"
         INSTALLED+=("$c")
         if [[ "$c" == env-editor ]]; then
-            REPORT_LINES+=("- env-editor: its own code or packages")
+            REPORT_LINES+=("- launchpad: its own code or packages")
         elif [[ "$old" == "$new" ]]; then
             REPORT_LINES+=("- $c: $new, installed again")
         else
@@ -944,7 +982,7 @@ write_creds_file() {
     (umask 077; cat > "$CREDS_FILE" <<EOF
 # torrent-stack first-run logins, created $(date -u +%Y-%m-%dT%H:%MZ).
 # Note them somewhere safe, then delete this file.
-env-editor:  http://$ip:$ENV_EDITOR_PORT   user: admin   password: $FIRST_RUN_PASSWORD
+Launchpad:   http://$ip:$ENV_EDITOR_PORT   user: admin   password: $FIRST_RUN_PASSWORD
 FileBrowser: http://$ip:${S[port_filebrowser]}   user: admin   password: $FIRST_RUN_PASSWORD
   (until you set a real qBittorrent login; then admin uses QBITTORRENT_PASSWORD)
 EOF
@@ -1105,7 +1143,16 @@ sync_notify() {
 
 gate_note() {
     if [[ "${S[vpn_configured]}" != yes ]]; then
-        msg_warn "VPN settings are still the .env.example placeholders (${S[vpn_missing]}). Gluetun, qBittorrent, Jackett and FlareSolverr stay stopped until you fill them in at the env-editor and press Apply."
+        msg_warn "VPN settings are still the .env.example placeholders (${S[vpn_missing]}). Gluetun, qBittorrent, Jackett and FlareSolverr stay stopped until you enter them in the launchpad's Settings tab and press Apply."
+    fi
+}
+
+# launchpad_url IP: port 80, unless something else on this machine has it.
+launchpad_url() {
+    if [[ "$(curl -fsS -m 10 http://127.0.0.1/status.json 2>/dev/null)" == *'"vpn"'* ]]; then
+        echo "http://$1"
+    else
+        echo "http://$1:$ENV_EDITOR_PORT"
     fi
 }
 
@@ -1120,14 +1167,14 @@ install_summary() {
     msg_ok "Install finished."
     if [[ "${TS_HOST_SUMMARY:-}" == 1 ]]; then
         if [[ -n "$FIRST_RUN_PASSWORD" ]]; then
-            echo "  env-editor first-run login: user admin   password $FIRST_RUN_PASSWORD"
+            echo "  Launchpad first-run login: user admin   password $FIRST_RUN_PASSWORD"
             echo "    (also saved in $CREDS_FILE; delete that file once noted)"
         elif [[ -f "$CREDS_FILE" ]]; then
-            echo "  env-editor first-run login is in $CREDS_FILE"
+            echo "  Launchpad first-run login is in $CREDS_FILE"
         fi
         echo "  The web UI addresses to open are printed below by the host script."
     else
-        echo "  env-editor (settings):  http://$ip:$ENV_EDITOR_PORT"
+        echo "  Launchpad and settings: $(launchpad_url "$ip")"
         if [[ -n "$FIRST_RUN_PASSWORD" ]]; then
             echo "    first-run login:      user admin   password $FIRST_RUN_PASSWORD"
             echo "    (also saved in $CREDS_FILE; delete that file once noted)"
@@ -1146,6 +1193,23 @@ install_summary() {
 # ---------------------------------------------------------------------------
 # Subcommands
 # ---------------------------------------------------------------------------
+# sync_update_timer: switch the daily update on or off, by whether render.py
+# wrote its timer (AUTO_UPDATE). Only the timer: `update` calls this too, so
+# torrent-update.service may be what is running right now.
+sync_update_timer() {
+    local timer=torrent-update.timer
+    if [[ -f "$UNIT_DIR/$timer" ]]; then
+        systemctl enable -q "$timer"
+        # restart, not start: a running timer keeps its old time.
+        systemctl restart "$timer" || msg_warn "The daily update is not scheduled: systemctl status $timer"
+    else
+        # A running timer whose file is gone counts as failed after a reload.
+        systemctl stop "$timer" 2>/dev/null || true
+        systemctl reset-failed "$timer" 2>/dev/null || true
+        rm -f "$UNIT_DIR/timers.target.wants/$timer"
+    fi
+}
+
 # Is $UPDATE_CMD the file write_update_command wrote (and not one of yours)?
 update_command_is_ours() {
     [[ -f "$UPDATE_CMD" ]] && grep -qF "Written by torrent-stack's native/install.sh" "$UPDATE_CMD"
@@ -1192,6 +1256,7 @@ cmd_install() {
     systemctl daemon-reload
     enable_units
     write_update_command
+    sync_update_timer
     reload_killswitch
     systemctl start torrent-killswitch-check.timer
     sync_notify
@@ -1217,8 +1282,9 @@ cmd_update() {
     if [[ "${TS_REPORT:-}" == self-update ]]; then
         REPORT=self-update
         [[ -z "${TS_REPORT_LINES:-}" ]] || mapfile -t REPORT_LINES <<<"$TS_REPORT_LINES"
+        AUTO="${TS_AUTO:-}" HELD_MAJOR="${TS_HELD_MAJOR:-}"
     fi
-    unset TS_REPORT TS_REPORT_LINES
+    unset TS_REPORT TS_REPORT_LINES TS_AUTO TS_HELD_MAJOR
     check_platform; take_lock; read_versions
     ensure_packages
     load_settings
@@ -1232,6 +1298,7 @@ cmd_update() {
     render_and_reload
     enable_units
     write_update_command
+    sync_update_timer
     reload_killswitch
     sync_notify
     # Restart only what changed, and only if it was running before.
@@ -1301,6 +1368,7 @@ cmd_apply() {
     run_seeders "$seed"
     fix_ownership
     render_and_reload
+    sync_update_timer
     reload_killswitch
     sync_notify
     ON_EXIT=""
@@ -1378,6 +1446,21 @@ cmd_status_lines() {
         note="$(find "$STATE/notify" -name '*.json' 2>/dev/null | wc -l)"
         printf '%-13s %-9s %s\n' notify "$(systemctl is-active torrent-notify.socket 2>/dev/null || true)" "Discord messages waiting: $note"
     fi
+    auto_update_line
+}
+
+auto_update_line() {
+    local ended="" outcome="" major="" last="has not run yet" next
+    if [[ ! -f "$UNIT_DIR/torrent-update.timer" ]]; then
+        printf '%-13s %-9s %s\n' auto-update off "to update, type: update"
+        return 0
+    fi
+    read -r ended outcome major 2>/dev/null <"$AUTO_UPDATE_LOG" || true
+    [[ ! "$ended" =~ ^[0-9]+$ ]] || last="last run $(date -d "@$ended" '+%F %H:%M %Z'): ${outcome//-/ }"
+    # systemd names no next time while the update runs.
+    next="$(systemctl show -P NextElapseUSecRealtime torrent-update.timer)"
+    printf '%-13s %-9s %s\n' auto-update on \
+        "${next:+next }${next:-running now}, $last${major:+; version $major waits for you to type: update}"
 }
 
 # One line on the apps' private DNS view (see native/README.md, "DNS"):
@@ -1421,7 +1504,8 @@ cmd_uninstall() {
     systemctl daemon-reload
     systemctl stop 'torrent-notify@*.service' 2>/dev/null || true
     rm -f "$UNIT_DIR/torrent-notify@.service"
-    local units=(torrent-notify.timer torrent-notify.socket torrent-notify.service
+    local units=(torrent-update.timer torrent-update.service
+                 torrent-notify.timer torrent-notify.socket torrent-notify.service
                  torrent-killswitch-check.timer torrent-killswitch-check.service
                  torrent-env-editor.service torrent-filebrowser.service
                  torrent-flaresolverr.service torrent-jackett.service
@@ -1465,7 +1549,7 @@ cmd_uninstall() {
     if [[ "$purge" -eq 1 ]]; then
         purge_data
     else
-        echo "Kept: $TS_ROOT/.env, your configs and downloads, the env-editor venv and the '$TORRENT_USER' user."
+        echo "Kept: $TS_ROOT/.env, your configs and downloads, the launchpad venv and the '$TORRENT_USER' user."
         echo "Run with --purge to delete those that are inside $TS_ROOT."
     fi
     if [[ -n "$added" ]]; then
@@ -1560,6 +1644,9 @@ git_update_checkout() {  # git_update_checkout REF ("" = follow the current bran
         msg_ok "Pinned to $("${g[@]}" describe --tags --always): nothing to fetch. Use --ref <tag> to move."
         return 0
     fi
+    if [[ "$target" != "$old" && -n "$AUTO" ]] && major_step "$old" "$target"; then
+        return 0
+    fi
     if [[ "$target" == "$old" ]]; then
         msg_ok "Repository already up to date ($("${g[@]}" log -1 --format='%h %s'))"
         return 0
@@ -1609,6 +1696,18 @@ Undo or save those changes first (git -C $TS_ROOT diff)."
     fi
 }
 
+# The newest release in the changelog of a commit.
+version_at() { git -C "$TS_ROOT" show "$1:CHANGELOG.md" 2>/dev/null | sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' | sed -n 1p; }
+# major_step OLD NEW: true if NEW is a new major version. That can need steps
+# by hand, so the daily run does not install it.
+major_step() {
+    local have new
+    have="$(version_at "$1")"; new="$(version_at "$2")"
+    [[ "$have" =~ ^[0-9]+\. && "$new" =~ ^[0-9]+\. && "${new%%.*}" -gt "${have%%.*}" ]] || return 1
+    HELD_MAJOR="$new"
+    msg_warn "Version $new is out. A new major version can need steps by hand, so it was not installed: read its release notes, then type 'update'."
+}
+
 # For the report: "4.1.1 (3eb6310)", the newest release in the changelog and
 # the commit.
 stack_version() {
@@ -1632,14 +1731,16 @@ cmd_self_update() {
             --ref) [[ -n "${2:-}" ]] || die "--ref needs a branch or tag"; ref="$2"; shift ;;
             --ref=*) ref="${1#--ref=}" ;;
             --no-os-upgrade) os_upgrade=0 ;;
-            *) die "unknown option $1 (self-update [--ref REF] [--no-os-upgrade])" ;;
+            --auto) AUTO=1 ;;
+            *) die "unknown option $1 (self-update [--ref REF] [--no-os-upgrade] [--auto])" ;;
         esac
         shift
     done
     [[ -z "$ref" || ( "$ref" =~ ^[A-Za-z0-9._/-]+$ && "$ref" != -* ) ]] || die "invalid --ref '$ref'"
     need_root; check_platform
-    [[ "${TS_MODE:-}" != native ]] || die "self-update is run from a shell in the container, not from the env-editor"
+    [[ "${TS_MODE:-}" != native ]] || die "self-update is run from a shell in the container, not from the launchpad"
     REPORT=self-update
+    [[ -z "$AUTO" ]] || wait_for_internet
     take_lock
     check_internet
     local before after
@@ -1669,7 +1770,7 @@ cmd_self_update() {
     # is released first; `update` takes it again.
     # It also sends the report, so it gets what was changed so far.
     exec 9>&-
-    TS_REPORT="$REPORT" TS_REPORT_LINES="$(printf '%s\n' ${REPORT_LINES[@]+"${REPORT_LINES[@]}"})" \
+    TS_AUTO="$AUTO" TS_HELD_MAJOR="$HELD_MAJOR" TS_REPORT="$REPORT" TS_REPORT_LINES="$(printf '%s\n' ${REPORT_LINES[@]+"${REPORT_LINES[@]}"})" \
         exec bash "$TS_ROOT/native/install.sh" update
 }
 
@@ -1677,11 +1778,11 @@ cmd_self_update() {
 cmd_reset_login() {
     [[ $# -eq 0 ]] || die "reset-login takes no arguments"
     need_root; check_platform
-    [[ "${TS_MODE:-}" != native ]] || die "reset-login is run from a shell in the container, not from the env-editor"
+    [[ "${TS_MODE:-}" != native ]] || die "reset-login is run from a shell in the container, not from the launchpad"
     take_lock
     [[ -x "$(venv_python)" && -d "$STATE" ]] || die "not installed yet; run: bash $TS_ROOT/native/install.sh install"
     load_settings
-    msg_info "Creating a new env-editor login"
+    msg_info "Creating a new launchpad login"
     rm -f "$TS_ROOT/configs/env-editor/credentials.json"
     create_editor_credentials
     # Until a real qBittorrent login is set, FileBrowser uses the same
@@ -1693,7 +1794,7 @@ cmd_reset_login() {
     verify_running env-editor
     local ip; ip="$(primary_ip)"; ip="${ip:-<container-ip>}"
     write_creds_file "$ip"
-    msg_ok "New env-editor login:   user admin   password $FIRST_RUN_PASSWORD"
+    msg_ok "New launchpad login:   user admin   password $FIRST_RUN_PASSWORD"
     echo "    (also saved in $CREDS_FILE; delete that file once noted)"
     if [[ "${S[qbit_configured]}" != yes ]]; then
         echo "    FileBrowser (user admin) uses the same password until you set a real qBittorrent login; then QBITTORRENT_PASSWORD."

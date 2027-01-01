@@ -43,7 +43,7 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
   - It ignores `cmd` and `postData`: every request is a GET. Jackett is fine with that. It takes only the cookie and user agent, then sends its own request (a login too) again.
   - Jackett asks for one page at a time, whatever the number of indexers (a static lock in FlareSolverrSharp), and gives up 5 seconds after its `FlareSolverrMaxTimeout`.
   - `/health` in 3.1.1 opens a browser and loads google.com on each call. In `:main` it only answers.
-- **Pin to a specific version:** set `SOLVER_IMAGE` to a tag from <https://github.com/ThePhaseless/Byparr/releases>. The env-editor keeps a value it doesn't know.
+- **Pin to a specific version:** set `SOLVER_IMAGE` to a tag from <https://github.com/ThePhaseless/Byparr/releases>. The Settings tab keeps a value it doesn't know.
 
 ### `ghcr.io/flaresolverr/flaresolverr`
 
@@ -75,11 +75,11 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 - **Source:** [`gtsteffaniak/filebrowser`](https://github.com/gtsteffaniak/filebrowser) (the actively maintained fork); environment variables: <https://filebrowserquantum.com/en/docs/reference/environment-variables/>
 - **What `compose.yaml` relies on:**
   - `FILEBROWSER_DATABASE_PATH=/config/database.sqlite`: the database (users, shares, settings, the login signing key) lives in the mounted `configs/filebrowser`. Without it the image keeps the database under `/home/filebrowser/data`, which is not mounted, and loses it whenever the container is recreated.
-  - `FILEBROWSER_ADMIN_PASSWORD=${QBITTORRENT_PASSWORD}`: on every start FileBrowser sets the password of its `admin` user to this value (its default admin user name is `admin`; no environment variable changes that). The log then says `Using admin password from FILEBROWSER_ADMIN_PASSWORD environment variable`. Passwords need 5 to 72 bytes: the minimum is `auth.methods.password.minLength`, default 5, compared with the length in bytes ([password_policy.go](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/backend/pkg/settings/password_policy.go)), and the bcrypt hash of golang.org/x/crypto v0.57.0 refuses more than 72 ([bcrypt.go](https://github.com/golang/crypto/blob/v0.57.0/bcrypt/bcrypt.go)). The value `admin` (like an empty one) is ignored: a new database then gets a random password that FileBrowser logs once, and an existing one keeps its stored password ([auth.go](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/backend/pkg/settings/auth.go) `ConfigTriggersAdminPasswordReset`, [bootstrap_admin_password.go](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/backend/internal/state/bootstrap_admin_password.go)). The env-editor and every installer refuse a qBittorrent password outside these rules ([platforms/DESIGN.md](platforms/DESIGN.md#the-qbittorrent-password)), so a change to them (a new `minLength` default, another hash) needs those checks changed too.
+  - `FILEBROWSER_ADMIN_PASSWORD=${QBITTORRENT_PASSWORD}`: on every start FileBrowser sets the password of its `admin` user to this value (its default admin user name is `admin`; no environment variable changes that). The log then says `Using admin password from FILEBROWSER_ADMIN_PASSWORD environment variable`. Passwords need 5 to 72 bytes: the minimum is `auth.methods.password.minLength`, default 5, compared with the length in bytes ([password_policy.go](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/backend/pkg/settings/password_policy.go)), and the bcrypt hash of golang.org/x/crypto v0.57.0 refuses more than 72 ([bcrypt.go](https://github.com/golang/crypto/blob/v0.57.0/bcrypt/bcrypt.go)). The value `admin` (like an empty one) is ignored: a new database then gets a random password that FileBrowser logs once, and an existing one keeps its stored password ([auth.go](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/backend/pkg/settings/auth.go) `ConfigTriggersAdminPasswordReset`, [bootstrap_admin_password.go](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/backend/internal/state/bootstrap_admin_password.go)). The launchpad and every installer refuse a qBittorrent password outside these rules ([platforms/DESIGN.md](platforms/DESIGN.md#the-qbittorrent-password)), so a change to them (a new `minLength` default, another hash) needs those checks changed too.
   - The image runs as uid 1000 whatever `PUID` is; `group_add: ["${PGID}"]` lets it use the stack's folders through the PGID group. It can change only what that group may write, and qBittorrent's files are not group-writable unless the `qbittorrent` service sets `UMASK=002` (see the FileBrowser part of [platforms/docker/README.md](platforms/docker/README.md#filebrowser)).
   - The downloads are mounted at `/srv/downloads`, and nothing else: the mount must stay inside the downloads tree, because `configs/` and `.env` hold secrets.
 - **Breaking signals:** a rename of either environment variable (the database would silently go back to unmounted storage, and the `admin` password to a generated one printed in the log), a change of the image's uid, or of the default admin user name. After an image update, check the log for the two lines `Using admin password from FILEBROWSER_ADMIN_PASSWORD environment variable` and `SQLite database initialized at /config/database.sqlite`. The TrueNAS installer refuses a `compose.yaml` whose FileBrowser database is outside the configs dataset.
-- **Not used any more:** `configs/filebrowser/settings.yaml`, with a bcrypt `auth.adminPassword`, which the env-editor wrote on Apply until `seed_configs.py`'s FileBrowser seeder was removed. The image never reads it (its config file is `FILEBROWSER_CONFIG=/home/filebrowser/data/config.yaml`, set in [_docker/Dockerfile](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/_docker/Dockerfile)). A copy left in an existing install is not deleted and can be removed by hand.
+- **Not used any more:** `configs/filebrowser/settings.yaml`, with a bcrypt `auth.adminPassword`, which the launchpad wrote on Apply until `seed_configs.py`'s FileBrowser seeder was removed. The image never reads it (its config file is `FILEBROWSER_CONFIG=/home/filebrowser/data/config.yaml`, set in [_docker/Dockerfile](https://github.com/gtsteffaniak/filebrowser/blob/v2.0.2-stable/_docker/Dockerfile)). A copy left in an existing install is not deleted and can be removed by hand.
 - **Pin to a specific version:** replace `:stable` with a tag from <https://github.com/gtsteffaniak/filebrowser/releases>.
 
 ## Platform installers
@@ -101,7 +101,9 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 | FileBrowser Quantum | `FILEBROWSER_VERSION`, `FILEBROWSER_SHA256_AMD64`, `FILEBROWSER_SHA256_ARM64` | v2.1.1-stable | <https://github.com/gtsteffaniak/filebrowser/releases> |
 | qBittorrent's Jackett search plugin | `QBIT_SEARCH_PLUGINS_COMMIT`, `QBIT_JACKETT_PLUGIN_SHA256` | commit `b67ae21` | <https://github.com/qbittorrent/search-plugins> |
 
-**How to bump one:**
+**The quick way:** `python3 native/update-pins.py --write` bumps Gluetun, qBittorrent, VueTorrent, Jackett and FileBrowser to their newest release that is at least three days old, with the checksums, and adds a line to `CHANGELOG.md`. Without `--write` it only shows them. It also names what's new for the rest of the table, which you bump by hand. Read the release notes before you commit.
+
+**How to bump one by hand:**
 
 1. Read the release notes. Change the version line in `native/versions.env`.
 2. Get the new checksums with the helper the installer provides:
@@ -122,7 +124,7 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 - **FlareSolverr:** the install changes its chromedriver path (`/app/chromedriver`) and stops if upstream moved it; it uses Debian's `chromium` and `chromium-driver`, which apt keeps current.
 - **Byparr:** its `Dockerfile` is the recipe `stage_byparr` follows: compare the two at a bump, above all the Python version in `pyproject.toml` and the system libraries (`BYPARR_PACKAGES`, from Playwright's `install-deps firefox`). `INVISIBLE_PLAYWRIGHT_ENGINE_DIR` and `XDG_CACHE_HOME` say where its browser and its cache are. On arm64 it takes its Firefox from another repository; nobody has tried that here, so arm64 stays on FlareSolverr.
 - **FileBrowser:** `native/lib/filebrowser-prestart.sh` sets the admin password with `filebrowser user set admin --password --admin`, reading the password on stdin. A change to that command breaks the native login.
-- **Search plugin:** it is Python code that qBittorrent runs. The pins are shared: `scripts/env-editor/seed_configs.py` reads the same two lines, for the env-editor and every Docker-style installer, and refuses a download whose sha256 differs.
+- **Search plugin:** it is Python code that qBittorrent runs. The pins are shared: `scripts/env-editor/seed_configs.py` reads the same two lines, for the launchpad and every Docker-style installer, and refuses a download whose sha256 differs.
 
 **systemd** comes from Debian 13 (257). The `service` messages rely on these things, which were tried out on it:
 
@@ -135,7 +137,7 @@ GitHub Actions references in `.github/workflows/*.yml` are pinned too, and those
 
 | File | Holds | Generated from |
 |---|---|---|
-| `env-editor.txt` | The env-editor's venv in the native install (bcrypt 5.0.0, flask 3.1.3, requests 2.34.2 and their dependencies) | `scripts/env-editor/requirements.txt` |
+| `env-editor.txt` | The launchpad's venv in the native install (bcrypt 5.0.0, flask 3.1.3, requests 2.34.2 and their dependencies) | `scripts/env-editor/requirements.txt` |
 | `flaresolverr.txt` | All 24 Python packages FlareSolverr needs, dependencies included | FlareSolverr's `requirements.txt` at `FLARESOLVERR_VERSION` |
 | `byparr.txt` | Byparr's Python packages, dependencies included. One of them, `invisible-core`, holds the sha256 of the Firefox build it downloads | Byparr's `uv.lock` at `BYPARR_COMMIT` |
 | `build-tools.txt` | setuptools 84.2.1, to build `func-timeout`, which ships only as source | a file containing just `setuptools` |
@@ -153,7 +155,7 @@ python3 -m venv /tmp/lock && /tmp/lock/bin/pip install pip-tools==7.5.2
 
 `update` rebuilds a venv next to the old one when its lock file changed, and swaps it in only once pip succeeded.
 
-**bcrypt** (in `env-editor.txt`, and `bcrypt>=4.0` in `requirements.txt` for Docker mode) hashes and checks the env-editor's own login only; its generated password is 24 characters. Since 5.0 it raises `ValueError` for a password longer than 72 bytes instead of cutting it short (checked with bcrypt 5.0.0). The qBittorrent password no longer goes through it: FileBrowser hashes that one itself, with Go's bcrypt and the same 72-byte limit, which the env-editor and every installer check (see [FileBrowser](#ghcriogtsteffaniakfilebrowser) above).
+**bcrypt** (in `env-editor.txt`, and `bcrypt>=4.0` in `requirements.txt` for Docker mode) hashes and checks the launchpad's own login only; its generated password is 24 characters. Since 5.0 it raises `ValueError` for a password longer than 72 bytes instead of cutting it short (checked with bcrypt 5.0.0). The qBittorrent password no longer goes through it: FileBrowser hashes that one itself, with Go's bcrypt and the same 72-byte limit, which the launchpad and every installer check (see [FileBrowser](#ghcriogtsteffaniakfilebrowser) above).
 
 ### The seeding image
 

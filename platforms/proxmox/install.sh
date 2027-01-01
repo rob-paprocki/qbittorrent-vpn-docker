@@ -7,7 +7,7 @@
 # or clones this repository to /opt/torrent-stack inside it, and hands off to
 # native/install.sh, which installs Gluetun, qBittorrent, Jackett,
 # FlareSolverr, FileBrowser and the env-editor as systemd services in that
-# one container. Afterwards it prints the env-editor URL and the first-run
+# one container. Afterwards it prints the launchpad's URL and the first-run
 # login the installer printed.
 #
 #   New container (wizard):
@@ -47,7 +47,6 @@ readonly GUEST_DIR="/opt/torrent-stack"
 # --resume can re-run the install with the same answers. Not secret.
 readonly GUEST_SETTINGS="/root/.torrent-stack-proxmox.env"
 readonly GUEST_DOWNLOADS="/mnt/downloads"
-readonly ENV_EDITOR_PORT=9191
 readonly CT_TAGS="torrent-stack;vpn;qbittorrent"
 readonly BACKTITLE="qbittorrent-vpn-docker for Proxmox VE"
 # An unprivileged Proxmox container sees the host's uid/gid 100000+N as its
@@ -797,7 +796,7 @@ choose_settings() {
     validate_settings
     return
   fi
-  wt --title "TORRENT STACK LXC" --yesno "This creates a new Debian 13 container running Gluetun (VPN), qBittorrent, Jackett, FlareSolverr, FileBrowser and the env-editor. Proceed?" 11 70 || exit_script
+  wt --title "TORRENT STACK LXC" --yesno "This creates a new Debian 13 container running Gluetun (VPN), qBittorrent, Jackett, FlareSolverr, FileBrowser and the launchpad. Proceed?" 11 70 || exit_script
   if wt --title "SETTINGS" --yes-button Default --no-button Advanced --yesno "Use default settings?" 10 60; then
     header_info
     echo "  ${BOLD}Using default settings${CL}"
@@ -1179,7 +1178,7 @@ write_guest_settings() {
   {
     echo "# Written by platforms/proxmox/install.sh on the Proxmox host."
     echo "# Initial .env values for native/install.sh, used only while"
-    echo "# ${GUEST_DIR}/.env does not exist yet. Change settings in the env-editor."
+    echo "# ${GUEST_DIR}/.env does not exist yet. Change settings in the launchpad's Settings tab."
     printf 'TZ=%q\n' "$TZ_NAME"
     printf 'PUID=%q\nPGID=%q\n' "$PUID" "$PGID"
     if [[ -n "$DL_HOST_PATH" ]]; then
@@ -1338,15 +1337,35 @@ print_login() {
     echo "  ${BOLD}First-run login, keep it safe${from}:${CL}"
     while IFS= read -r l; do echo "    $(trim "$l")"; done <<<"$lines"
   else
-    echo "  The env-editor login was printed above by the installer (only on its first run)."
+    echo "  The launchpad's login was printed above by the installer (only on its first run)."
     echo "  Lost it? pct exec ${CTID} -- bash ${GUEST_DIR}/native/install.sh reset-login"
   fi
 }
 
+# The launchpad's address: port 80, unless something else in the container has
+# it (then only 9191 works). As launchpad_url in native/install.sh.
+launchpad_url() {
+  if [[ "$(guest curl -fsS -m 10 http://127.0.0.1/status.json </dev/null 2>/dev/null)" == *'"vpn"'* ]]; then
+    echo "http://${CT_IP}"
+  else
+    echo "http://${CT_IP}:9191"
+  fi
+}
+
+# The container's notes in Proxmox: every address, with the ports from .env.
 set_description() {
-  local d
+  local d app key port url settings pad
+  pad=$(launchpad_url)
+  settings=$(guest cat "${GUEST_DIR}/.env" </dev/null 2>/dev/null | grep -E '^[A-Z_]+_PORT=') || true
   d="<div align='center'><h3>qbittorrent-vpn-docker</h3>"
-  d+="<p>env-editor: <a href='http://${CT_IP}:${ENV_EDITOR_PORT}' target='_blank'>http://${CT_IP}:${ENV_EDITOR_PORT}</a></p>"
+  d+="<p>Launchpad and settings: <a href='${pad}' target='_blank'>${pad}</a></p><p>"
+  for app in "qBittorrent:QBIT_WEBUI_PORT" "FileBrowser:FILEBROWSER_PORT" "Jackett:JACKETT_PORT" "Cloudflare solver:FLARESOLVERR_PORT"; do
+    key=${app#*:}
+    port=$(sed -nE "s/^${key}=[\"']?([0-9]+)[\"']?[[:space:]]*\$/\1/p" <<<"$settings" | tail -n 1)
+    url="http://${CT_IP}:${port}"
+    if [[ -n "$port" ]]; then d+="${app%%:*}: <a href='${url}' target='_blank'>${url}</a><br>"; fi
+  done
+  d+="</p>"
   d+="<p>Update: <code>pct exec ${CTID} -- update</code> in the Proxmox shell, or <code>update</code> inside the container</p></div>"
   pct set "$CTID" --description "$d" >/dev/null 2>&1 || true
 }
@@ -1407,10 +1426,10 @@ finish() {
   echo
   msg_ok "Completed: container ${CTID} (${CT_HOSTNAME:-}) at ${CT_IP}"
   echo
-  echo "  ${BOLD}env-editor:${CL} ${BL}http://${CT_IP}:${ENV_EDITOR_PORT}${CL}"
+  echo "  ${BOLD}Launchpad:${CL} ${BL}$(launchpad_url)${CL}"
   print_login
   echo
-  echo "  Next: open the env-editor, enter your VPN provider details, then Preview and Apply."
+  echo "  Next: open its Settings tab, enter your VPN provider details, then Preview and Apply."
   echo "  The VPN apps start once real VPN settings are saved."
   echo "  Update later (on this host): pct exec ${CTID} -- update"
   echo "  Remove:                      pct stop ${CTID}; pct destroy ${CTID} --purge 1"
@@ -1472,7 +1491,7 @@ do_update() {
   run_native self-update ${args[@]+"${args[@]}"}
   show_native_status
   set_description
-  msg_ok "Updated container ${CTID}. env-editor: http://${CT_IP}:${ENV_EDITOR_PORT}"
+  msg_ok "Updated container ${CTID}. Launchpad: $(launchpad_url)"
 }
 
 do_resume() {

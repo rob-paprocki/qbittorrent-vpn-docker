@@ -192,7 +192,7 @@ install)
     echo "    first-run login:      user admin   password StubPassw0rd-xyz"
     touch /root/.stub-creds
     if [ ! -f /opt/torrent-stack/native/NO_CREDS_FILE ]; then
-      (umask 077 && printf '# torrent-stack first-run logins\nenv-editor:  http://x:9191   user: admin   password: StubPassw0rd-xyz\n' >/root/torrent-stack.creds)
+      (umask 077 && printf '# torrent-stack first-run logins\nLaunchpad:   http://x:9191   user: admin   password: StubPassw0rd-xyz\n' >/root/torrent-stack.creds)
     fi
   fi
   ;;
@@ -293,6 +293,8 @@ eq() { [[ "$1" == "$2" ]] || {
   return 1
 }; }
 contains() { grep -qF -- "$2" <<<"$1"; }
+ends_with() { grep -qE -- "$(sed 's/[.]/\\./g' <<<"$2") *\$" <<<"$1"; }  # a line of $1 ends with $2
+link() { printf "<a href='%s' target='_blank'>%s</a>" "$1" "$1"; }
 opt() { python3 -I "$HERE/lib/calls.py" "$STATE" create-opts | awk -v k="$1" 'index($0, k "=") == 1 {sub(/^[^=]*=/, ""); print; exit}'; }
 has_opt() { grep -q "^$1=" < <(python3 -I "$HERE/lib/calls.py" "$STATE" create-opts); }
 ncalls() { python3 -I "$HERE/lib/calls.py" "$STATE" count "$@"; }
@@ -378,7 +380,7 @@ record_tests() {
 
   reset_state
   scenario "R1 unattended defaults (PVE 9.2, TS_SOURCE_DIR, password file)"
-  run_installer PVE_SHIM_VERSION=9.2.13 PVE_SHIM_USED_IDS=100 TS_UNATTENDED=1 TS_SOURCE_DIR="$SRC" TS_ROOT_PASSWORD_FILE="$PW_FILE" --
+  run_installer PVE_SHIM_VERSION=9.2.13 PVE_SHIM_USED_IDS=100 TS_UNATTENDED=1 TS_SOURCE_DIR="$SRC" TS_ROOT_PASSWORD_FILE="$PW_FILE" PCT_SHIM_DOTENV="$SRC/.env.example" --
   check "exit 0" eq "$RC" 0
   check "next free ID skips the used 100" eq "$(opt vmid)" 101
   check "newest debian-13 template (13.10 > 13.6)" eq "$(opt ostemplate)" "local:vztmpl/debian-13-standard_13.10-1_amd64.tar.zst"
@@ -433,7 +435,12 @@ record_tests() {
   check_not "tarball excludes __pycache__" grep -qF __pycache__ <<<"$list"
   check "tarball files owned by root" eq "$(tar -tvzf "$tarball" | awk '{print $2}' | sort -u)" "0/0"
   check "wireguard module persisted on the host" grep -qx wireguard /etc/modules-load.d/torrent-stack-wireguard.conf
-  check "summary shows env-editor URL" contains "$OUT" "env-editor: http://192.0.2.50:9191"
+  check "summary shows the launchpad, without a port" ends_with "$OUT" "Launchpad: http://192.0.2.50"
+  check "the notes link to the launchpad" contains "$(conf 101)" "Launchpad and settings: $(link http://192.0.2.50)<"
+  local app
+  for app in qBittorrent:8090 FileBrowser:8081 Jackett:9117 "Cloudflare solver:8191"; do
+    check "the notes link to ${app%:*}" contains "$(conf 101)" "${app%:*}: $(link "http://192.0.2.50:${app#*:}")<"
+  done
   check "no answers file left on the host after a finished install" test ! -e /root/torrent-stack-101-settings.env
   check "pct create/set calls valid per Proxmox API schema" python3 -I "$HERE/lib/calls.py" "$STATE" validate "$APIDOC"
 
@@ -450,7 +457,7 @@ record_tests() {
     WT_ANSWER_PUID=1001 WT_ANSWER_PGID=1002 "WT_ANSWER_DOWNLOADS_FOLDER=$dl"
     WT_ANSWER_DOWNLOADS_OWNERSHIP=idmap WT_ANSWER_START_ON_BOOT=no WT_ANSWER_STORAGE=tank
   )
-  run_installer PVE_SHIM_VERSION=9.1.4 TS_INTERACTIVE=1 TS_SOURCE_DIR="$SRC" "${ans[@]}" --
+  run_installer PVE_SHIM_VERSION=9.1.4 TS_INTERACTIVE=1 TS_SOURCE_DIR="$SRC" PCT_SHIM_PORT80_TAKEN=1 "${ans[@]}" --
   check "exit 0" eq "$RC" 0
   check "Do-Over asked the questions twice" eq "$(grep -c '"title": "HOSTNAME"' "$STATE/whiptail.jsonl")" 2
   check "wrong-subnet gateway was refused, then accepted" eq "$(grep -c '"title": "GATEWAY"' "$STATE/whiptail.jsonl")" 4
@@ -484,7 +491,8 @@ record_tests() {
   check "settings: DOWNLOADS_PATH" grep -qx 'DOWNLOADS_PATH=/mnt/downloads' "$settings"
   check "settings: INCOMPLETE_DOWNLOADS" grep -qx 'INCOMPLETE_DOWNLOADS=/mnt/downloads/incomplete' "$settings"
   check "settings: PUID 1001" grep -qx 'PUID=1001' "$settings"
-  check "summary uses the static IP" contains "$OUT" "http://192.168.100.50:9191"
+  check "summary uses the static IP, and 9191 when something else has port 80" ends_with "$OUT" "Launchpad: http://192.168.100.50:9191"
+  check "so do the notes" contains "$(conf 9101)" "Launchpad and settings: $(link http://192.168.100.50:9191)<"
   check "pct calls valid per Proxmox API schema" python3 -I "$HERE/lib/calls.py" "$STATE" validate "$APIDOC"
 
   scenario "R2b re-run is safe: subuid lines not duplicated"
@@ -878,7 +886,7 @@ incus_tests_1() {
   check "downloads bind mount present" gx $id test -d /mnt/downloads/incomplete
   local ip
   ip=$(incus list "^${PX}$id\$" -c 4 -f csv | awk '{print $1}')
-  check "summary prints env-editor URL with the guest IP" contains "$OUT" "env-editor: http://${ip}:9191"
+  check "summary prints the launchpad with the guest IP" contains "$OUT" "Launchpad: http://${ip}:9191"
   check "summary repeats the login from the guest's creds file" contains "$OUT" "saved in /root/torrent-stack.creds in the container"
   check "summary shows that login" contains "$OUT" "user: admin   password: StubPassw0rd-xyz"
   check "description set" grep -q "^#<div align='center'>" "/etc/pve/lxc/$id.conf"

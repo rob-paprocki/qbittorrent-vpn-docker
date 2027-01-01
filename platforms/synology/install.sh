@@ -2053,7 +2053,7 @@ print_manage() {
 # the venv and ensurepip modules, which DSM's built-in python3 does not have.
 print_env_editor_hint() {
   if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
-    echo "  * Optional: the repository's web .env editor works here (Python with venv found):"
+    echo "  * Optional: the launchpad, a page with the apps and all settings (Python with venv found):"
     echo "      bash ${STACK_DIR}/scripts/setup.sh   then open http://$(host_ip):${ENV_EDITOR_PORT}"
   fi
 }
